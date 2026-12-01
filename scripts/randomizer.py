@@ -26,7 +26,14 @@ PATH_EVOS     = "/a/0/1/9"
 PATH_MOVEDATA = "/a/0/2/1"
 PATH_TRAINERS = "/a/0/9/1"
 PATH_TRPARTY  = "/a/0/9/2"
-PATH_WILD     = "/a/1/2/6"
+PATH_WILD     = "/a/1/2/7"   # BW2 WildPokemon (a/1/2/6 is MapFiles in BW2!)
+
+# BW2 wild-encounter layout: a season block is 232 bytes:
+#   [0..6] encounter rate per type, [7] pad, then 56 slots x 4 bytes.
+# A slot is {u16 (species = low 11 bits, forme = high 5), u8 minLv, u8 maxLv}.
+# Files are 232 bytes (1 season) or 928 bytes (4 seasons at 0/232/464/696).
+WILD_SEASON_LEN = 232
+WILD_SLOT_AMOUNTS = [12, 12, 12, 5, 5, 5, 5]  # per encounter type
 
 # --- BW2 personal entry (0x4C bytes) offsets, validated on this ROM ---
 OFF_ABILITY1 = 0x18
@@ -90,12 +97,54 @@ class Randomizer:
         self.log.append(f"Abilities: {n-1} species, pool of {len(pool)} abilities, "
                          f"{changed} ability slots randomized.")
 
+    # ---- wild encounters ----
+    def randomize_wild_encounters(self, stable_seasons=True):
+        """Randomize every active encounter slot to a random species (1..1025),
+        preserving levels and encounter rates. With stable_seasons, all 4 seasons
+        of an area become identical (nuzlocke-friendly: a route always has the
+        same table regardless of in-game season)."""
+        enc = self.rom.narc(PATH_WILD)
+        buf = self.rom.buf
+        pool = list(range(1, NATIONAL_DEX_MAX + 1))
+        areas = slots_done = 0
+        for i in range(enc.count()):
+            base, _ = enc.abs_range(i)
+            size = enc.size(i)
+            nblocks = size // WILD_SEASON_LEN  # 1 or 4
+            if nblocks == 0:
+                continue
+            # randomize season block 0
+            self._randomize_wild_block(buf, base, pool)
+            slots_done += 1
+            if stable_seasons and nblocks == 4:
+                for b in range(1, 4):
+                    off = base + b * WILD_SEASON_LEN
+                    buf[off:off + WILD_SEASON_LEN] = buf[base:base + WILD_SEASON_LEN]
+            elif nblocks == 4:
+                for b in range(1, 4):
+                    self._randomize_wild_block(buf, base + b * WILD_SEASON_LEN, pool)
+            areas += 1
+        self.log.append(f"Wild encounters: {areas} area files randomized "
+                         f"(seasons {'unified' if stable_seasons else 'independent'}).")
+
+    def _randomize_wild_block(self, buf, boff, pool):
+        o = boff + 8
+        for ti, amt in enumerate(WILD_SLOT_AMOUNTS):
+            if buf[boff + ti] != 0:  # only types that are actually used (rate > 0)
+                for s in range(amt):
+                    so = o + s * 4
+                    sp = self.rng.choice(pool)   # forme bits (high 5) left at 0
+                    buf[so] = sp & 0xFF
+                    buf[so + 1] = (sp >> 8) & 0xFF
+            o += amt * 4
+
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("inp"); ap.add_argument("out")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--abilities", action="store_true")
+    ap.add_argument("--wild", action="store_true")
     args = ap.parse_args()
 
     seed = args.seed if args.seed is not None else random.randrange(2**31)
@@ -107,6 +156,8 @@ def main():
 
     if args.abilities:
         r.randomize_abilities()
+    if args.wild:
+        r.randomize_wild_encounters()
 
     rom.save(args.out)
     print(f"Seed: {seed}")
