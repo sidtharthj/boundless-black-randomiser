@@ -14,14 +14,15 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from .randomizer import (Settings, new_seed, randomize_file, GAMECODE, __version__,
-                         POWER_OFF, POWER_STRICT, POWER_LENIENT)
+                         POWER_OFF, POWER_STRICT, POWER_LENIENT, CATCH_LABELS,
+                         TRAINER_LEVEL_LABELS, FORCE_EVOLVE_LABELS)
 
 SHARE_CODE_HELP = """\
 SEED
 The number that drives all the randomness. The same seed with the same options \
 and the same base ROM always makes the exact same game.
 
-SHARE CODE  (e.g. BB2R3-123456789-27B-52C01A46)
+SHARE CODE  (e.g. BB2R4-123456789-E7B-52C01A46)
 Your seed + the options you ticked + your base ROM's fingerprint, packed into \
 one line. Paste a friend's code and press "Use pasted code" to copy their exact \
 setup. Everyone should use the same version of this app.
@@ -32,6 +33,7 @@ SAME for everyone using the code:
   - Every trainer's, gym leader's and rival's team and moves
   - Every species' abilities
   - The move each TM teaches, and who can learn which TM
+  - Grotto, static, gift and trade Pokemon, catch rates, trainer levels
 
 DIFFERENT for each player (rolled by the game while you play):
   - Which Pokemon you actually run into first on a route
@@ -50,6 +52,8 @@ OPTIONS = [
     ("abilities", "Abilities", "every Pokemon gets random abilities"),
     ("tm_moves", "TM moves", "random move per TM (HMs unchanged)"),
     ("tm_compat", "TM compatibility", "random who-can-learn-which-TM"),
+    ("grottos", "Hidden Grottos", "random Pokemon in every grotto"),
+    ("statics", "Static & gift Pokemon", "legendaries, gifts & in-game trades"),
 ]
 
 
@@ -68,7 +72,7 @@ class App:
 
         # 1. ROM
         f1 = ttk.LabelFrame(main, text="1. Your Boundless Black 2 ROM", padding=8)
-        f1.grid(row=0, column=0, sticky="ew", **pad)
+        f1.grid(row=0, column=0, columnspan=2, sticky="ew", **pad)
         self.in_var = tk.StringVar()
         ttk.Entry(f1, textvariable=self.in_var, width=52).grid(row=0, column=0)
         ttk.Button(f1, text="Browse...", command=self.pick_input).grid(row=0, column=1, padx=(6, 0))
@@ -78,7 +82,10 @@ class App:
 
         # 2. Options
         f2 = ttk.LabelFrame(main, text="2. What to randomize", padding=8)
-        f2.grid(row=1, column=0, sticky="ew", **pad)
+        f2.grid(row=1, column=0, sticky="nsew", **pad)
+        # right-hand column: difficulty, seed/share code, output, go
+        right = ttk.Frame(main)
+        right.grid(row=1, column=1, sticky="nsew")
         self.opt = {}
         for i, (key, label, tip) in enumerate(OPTIONS):
             v = tk.BooleanVar(value=True)
@@ -109,9 +116,24 @@ class App:
                            "Legendaries only become Legendaries, Mythicals only Mythicals.",
                   foreground="#666").grid(row=len(OPTIONS) + 3, column=0, columnspan=2, sticky="w")
 
+        # Difficulty
+        fd = ttk.LabelFrame(right, text="Difficulty", padding=8)
+        fd.grid(row=0, column=0, sticky="ew", **pad)
+        self.diff = {}
+        for r_, (key, label, choices) in enumerate([
+                ("catch_min", "Minimum catch rate:", CATCH_LABELS),
+                ("trainer_level", "Trainer levels:", TRAINER_LEVEL_LABELS),
+                ("force_evolve", "Trainers use fully evolved Pokemon from:", FORCE_EVOLVE_LABELS)]):
+            ttk.Label(fd, text=label).grid(row=r_, column=0, sticky="w", pady=1)
+            cb = ttk.Combobox(fd, values=choices, state="readonly", width=26)
+            cb.current(0)
+            cb.grid(row=r_, column=1, sticky="w", padx=(8, 0), pady=1)
+            cb.bind("<<ComboboxSelected>>", lambda e: self.update_code())
+            self.diff[key] = cb
+
         # 3. Seed / share code
-        f3 = ttk.LabelFrame(main, text="3. Seed & share code (for playing together)", padding=8)
-        f3.grid(row=2, column=0, sticky="ew", **pad)
+        f3 = ttk.LabelFrame(right, text="3. Seed & share code (for playing together)", padding=8)
+        f3.grid(row=1, column=0, sticky="ew", **pad)
         ttk.Label(f3, text="Seed:").grid(row=0, column=0, sticky="w")
         self.seed_var = tk.StringVar(value=str(new_seed()))
         se = ttk.Entry(f3, textvariable=self.seed_var, width=14)
@@ -130,8 +152,8 @@ class App:
             row=2, column=3, columnspan=2, sticky="e", pady=(4, 0))
 
         # 4. Output
-        f4 = ttk.LabelFrame(main, text="4. Save randomized ROM as", padding=8)
-        f4.grid(row=3, column=0, sticky="ew", **pad)
+        f4 = ttk.LabelFrame(right, text="4. Save randomized ROM as", padding=8)
+        f4.grid(row=2, column=0, sticky="ew", **pad)
         self.out_var = tk.StringVar()
         ttk.Entry(f4, textvariable=self.out_var, width=52).grid(row=0, column=0)
         ttk.Button(f4, text="Browse...", command=self.pick_output).grid(row=0, column=1, padx=(6, 0))
@@ -140,14 +162,14 @@ class App:
                         variable=self.log_var).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         # Go
-        bottom = ttk.Frame(main)
-        bottom.grid(row=4, column=0, sticky="ew", **pad)
+        bottom = ttk.Frame(right)
+        bottom.grid(row=3, column=0, sticky="ew", **pad)
         self.go = ttk.Button(bottom, text="Randomize!", command=self.start)
         self.go.grid(row=0, column=0, sticky="w")
         self.bar = ttk.Progressbar(bottom, mode="determinate", length=320, value=0)
         self.bar.grid(row=0, column=1, padx=10)
-        self.status = ttk.Label(main, text="Ready.", foreground="#333")
-        self.status.grid(row=5, column=0, sticky="w", padx=10)
+        self.status = ttk.Label(right, text="Ready.", foreground="#333")
+        self.status.grid(row=4, column=0, sticky="w", padx=10)
 
         self.update_code()
         root.after(100, self.poll)
@@ -156,6 +178,7 @@ class App:
     def settings(self):
         seed = int(self.seed_var.get().strip())
         kw = {k: v.get() for k, v in self.opt.items()}
+        kw.update({k: cb.current() for k, cb in self.diff.items()})
         return Settings(seed=seed, starters_any=self.any_starters.get(),
                         power=self.power.get(), rival_starter=self.rival.get(), **kw)
 
@@ -189,6 +212,8 @@ class App:
         self.any_starters.set(s.starters_any)
         self.power.set(s.power)
         self.rival.set(s.rival_starter)
+        for k, cb in self.diff.items():
+            cb.current(getattr(s, k))
         if crc is not None and self.rom_crc is not None and crc != self.rom_crc:
             messagebox.showwarning(
                 "Different base ROM",

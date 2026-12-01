@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields
 from . import gen5text, lz
 from .rom import Rom, RomError
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 GAMECODE = "IMWE"  # Boundless Black 2
 
 # ---------------- data locations (BW2 layout, verified on BB2 v1.0.8) --------
@@ -29,6 +29,22 @@ PATH_TRAINERS = "/a/0/9/1"    # trainer data (20 bytes each)
 PATH_TRPARTY = "/a/0/9/2"     # trainer teams
 PATH_WILD = "/a/1/2/7"        # wild encounters (a/1/2/6 is MapFiles in BW2)
 PATH_STARTER_GFX = "/a/2/0/2" # starter-selection screen graphics
+PATH_GROTTOS = "/a/2/7/3"     # Hidden Grottos (2 versions x 3 rarities x 4 groups)
+PATH_TRADES = "/a/1/6/3"      # in-game trades (given species at 0x04)
+
+# Field-script commands (verified against UPR's static list on vanilla BW2:
+# the battle pattern with level >= 2 matches its 28 static battles exactly).
+SCRIPT_BATTLE = re.compile(rb"\x74\x01(..)(..)", re.S)              # wild battle: species, level
+SCRIPT_GIFT = re.compile(rb"\x0e\x01(.)\x80(..)(..)(..)", re.S)      # give Pokemon: var, species, forme, level
+SCRIPT_CRY = b"\xab\x00"                                             # play cry: species, 0
+GROTTO_VERSION_LEN, GROTTO_RARITY_LEN = 78, 26
+
+CATCH_MINIMUMS = [0, 75, 150, 255]            # off / easier / much easier / max
+CATCH_LABELS = ["Off", "Easier (at least 75)", "Much easier (at least 150)", "Maximum (255)"]
+TRAINER_LEVEL_PCTS = [0, 10, 20, 30, 50]
+TRAINER_LEVEL_LABELS = ["Normal", "+10%", "+20%", "+30%", "+50%"]
+FORCE_EVOLVE_LEVELS = [0, 30, 35, 40, 45, 50]
+FORCE_EVOLVE_LABELS = ["Off", "Lv 30+", "Lv 35+", "Lv 40+", "Lv 45+", "Lv 50+"]
 
 OFF_ABILITIES = (0x18, 0x19, 0x1A)   # personal: ability 1, ability 2, hidden
 OFF_TM_COMPAT = 0x28                 # personal: 13-byte TM/HM bitfield
@@ -134,19 +150,26 @@ class Settings:
     tm_compat: bool = True
     power: int = POWER_OFF       # 0 off, 1 strict (same BST), 2 lenient (BST +/-10)
     rival_starter: bool = False  # rival (and anyone with a Unova starter) uses your random starters' lines
+    grottos: bool = False        # randomize Hidden Grotto Pokemon
+    statics: bool = False        # randomize static encounters, gifts and in-game trades
+    catch_min: int = 0           # index into CATCH_MINIMUMS
+    trainer_level: int = 0       # index into TRAINER_LEVEL_PCTS
+    force_evolve: int = 0        # index into FORCE_EVOLVE_LEVELS
 
     _FLAG_ORDER = ("wild", "starters", "starters_any", "trainers",
                    "abilities", "tm_moves", "tm_compat")
 
     def flags(self) -> int:
         bits = sum(1 << i for i, n in enumerate(self._FLAG_ORDER) if getattr(self, n))
-        return bits | (self.power << 7) | (int(self.rival_starter) << 9)
+        return (bits | (self.power << 7) | (int(self.rival_starter) << 9)
+                | (int(self.grottos) << 10) | (int(self.statics) << 11)
+                | (self.catch_min << 12) | (self.trainer_level << 14) | (self.force_evolve << 17))
 
     def to_code(self, rom_crc=None) -> str:
-        # The prefix is bumped whenever the same settings would produce a
-        # different ROM (BB2R3 = v1.1.2+, after the ability-pool fix). Older
-        # app versions reject it instead of silently building a different game.
-        code = f"BB2R3-{self.seed}-{self.flags():02X}"
+        # The prefix is bumped whenever the code format or output changes
+        # (BB2R4 = v1.3). Older app versions reject it instead of silently
+        # building a different game.
+        code = f"BB2R4-{self.seed}-{self.flags():02X}"
         if rom_crc is not None:
             code += f"-{rom_crc:08X}"
         return code
@@ -155,15 +178,24 @@ class Settings:
     def from_code(cls, code: str):
         """Parse a share code (BB2R1/R2 from older versions are read with today's
         fixes applied). Returns (Settings, rom_crc_or_None)."""
-        m = re.fullmatch(r"\s*BB2R([123])-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
+        m = re.fullmatch(r"\s*BB2R([1234])-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
         if not m:
             raise ValueError("That doesn't look like a BB2 randomizer share code.")
         s = cls(seed=int(m.group(2)))
         fl = int(m.group(3), 16)
         for i, n in enumerate(cls._FLAG_ORDER):
             setattr(s, n, bool(fl & (1 << i)))
-        s.power = (fl >> 7) & 3 if m.group(1) in ("2", "3") else POWER_OFF
-        s.rival_starter = bool(fl & (1 << 9)) if m.group(1) == "3" else False
+        ver = int(m.group(1))
+        s.power = (fl >> 7) & 3 if ver >= 2 else POWER_OFF
+        s.rival_starter = bool(fl & (1 << 9)) if ver >= 3 else False
+        if ver >= 4:
+            s.grottos = bool(fl & (1 << 10))
+            s.statics = bool(fl & (1 << 11))
+            s.catch_min = (fl >> 12) & 3
+            s.trainer_level = (fl >> 14) & 7
+            s.force_evolve = (fl >> 17) & 7
+            if s.trainer_level >= len(TRAINER_LEVEL_PCTS) or s.force_evolve >= len(FORCE_EVOLVE_LEVELS):
+                raise ValueError("Share code has an unknown difficulty setting.")
         if s.power not in (POWER_OFF, POWER_STRICT, POWER_LENIENT):
             raise ValueError("Share code has an unknown power-scaling setting.")
         crc = int(m.group(4), 16) if m.group(4) else None
@@ -545,6 +577,136 @@ class Randomizer:
                     struct.pack_into("<4H", buf, mo, *self.moveset_at_level(sp, level))
                 off += entry
 
+    # ---- grottos / statics / catch rate / trainer difficulty ----
+    def randomize_grottos(self):
+        """Every Hidden Grotto Pokemon (both game-version blocks, all rarities)
+        becomes random; levels and gender ratios are kept, forme reset."""
+        rng = self.rng("grottos")
+        hh = self.rom.narc(PATH_GROTTOS)
+        buf, pool = self.rom.buf, self.valid_species()
+        for i in range(hh.count()):
+            base, end = hh.abs_range(i)
+            for ver in range(2):
+                for rs in range(3):
+                    o = base + ver * GROTTO_VERSION_LEN + rs * GROTTO_RARITY_LEN
+                    if o + 24 > end:
+                        continue
+                    for g in range(4):
+                        orig = struct.unpack_from("<H", buf, o + g * 2)[0]
+                        if orig:
+                            struct.pack_into("<H", buf, o + g * 2, self.pick(rng, orig, pool))
+                            buf[o + 20 + g] = 0  # forme
+
+    def find_static_encounters(self):
+        """(file, abs offset, species, kind) for every literal static battle and
+        gift Pokemon in the field scripts. kind is 'battle' or 'gift'."""
+        sc = self.rom.narc(PATH_SCRIPTS)
+        valid = set(self.valid_species())
+        hits = []
+        for f in range(sc.count()):
+            s, _ = sc.abs_range(f)
+            b = sc.read(f)
+            for m in SCRIPT_BATTLE.finditer(b):
+                sp, lv = struct.unpack("<HH", m.group(1) + m.group(2))
+                if sp in valid and 2 <= lv <= 100:
+                    hits.append((f, s + m.start() + 2, sp, "battle"))
+            for m in SCRIPT_GIFT.finditer(b):
+                sp, fm, lv = struct.unpack("<HHH", m.group(2) + m.group(3) + m.group(4))
+                if sp in valid and fm < 32 and 1 <= lv <= 100:
+                    hits.append((f, s + m.start() + 4, sp, "gift"))
+        return hits
+
+    def randomize_statics(self):
+        """Static battles (legendaries etc.), gift Pokemon and in-game trades.
+        Each original species maps to one new species (no two statics share a
+        replacement), so repeat encounters stay consistent; their cries in the
+        same scripts are updated too."""
+        rng = self.rng("statics")
+        buf, pool = self.rom.buf, self.valid_species()
+        hits = self.find_static_encounters()
+        mapping, used = {}, set()
+        for sp in sorted({h[2] for h in hits}):
+            if self.s.power == POWER_OFF:
+                free = [p for p in pool if p not in used] or pool
+                new = rng.choice(free)
+            else:
+                new = self.pick(rng, sp, pool, exclude=frozenset(used))
+            mapping[sp] = new
+            used.add(new)
+        sc = self.rom.narc(PATH_SCRIPTS)
+        for f, o, sp, kind in hits:
+            struct.pack_into("<H", buf, o, mapping[sp])
+            if kind == "gift":
+                struct.pack_into("<H", buf, o + 2, 0)  # forme
+        for f in sorted({h[0] for h in hits}):  # cries in the same scripts
+            s, e = sc.abs_range(f)
+            for sp in {h[2] for h in hits if h[0] == f}:
+                needle = SCRIPT_CRY + struct.pack("<H", sp) + b"\x00\x00"
+                p = buf.find(needle, s, e)
+                while p != -1:
+                    struct.pack_into("<H", buf, p + 2, mapping[sp])
+                    p = buf.find(needle, p + 6, e)
+        self.summary["statics"] = sorted(mapping.items())
+        # in-game trades: the Pokemon they give you
+        trng = self.rng("trades")
+        tr = self.rom.narc(PATH_TRADES)
+        for i in range(tr.count()):
+            s, e = tr.abs_range(i)
+            if e - s < 0x60:
+                continue
+            orig = struct.unpack_from("<I", buf, s + 4)[0]
+            if orig in set(pool):
+                struct.pack_into("<I", buf, s + 4, self.pick(trng, orig, pool))
+                struct.pack_into("<I", buf, s + 8, 0)  # forme
+
+    def apply_catch_rate(self):
+        minimum = CATCH_MINIMUMS[self.s.catch_min]
+        pers = self.rom.narc(PATH_PERSONAL)
+        buf = self.rom.buf
+        for i in range(1, pers.count()):
+            s, _ = pers.abs_range(i)
+            buf[s + 0x08] = max(buf[s + 0x08], minimum)
+
+    def trainer_difficulty(self):
+        """Level boost (%) and 'fully evolved from level N' for every trainer
+        Pokemon. Pokemon whose species changed (from any option) get their
+        natural moveset at their final level; untouched ones keep scripted moves."""
+        rng = self.rng("trainer_difficulty")
+        pct = TRAINER_LEVEL_PCTS[self.s.trainer_level]
+        evo_lv = FORCE_EVOLVE_LEVELS[self.s.force_evolve]
+        tdata = self.rom.narc(PATH_TRAINERS)
+        tpoke = self.rom.narc(PATH_TRPARTY)
+        buf, orig_party = self.rom.buf, self._orig_trparty
+        final_of = {}
+        for i in range(1, tdata.count()):
+            td = tdata.read(i)
+            if len(td) < 4:
+                continue
+            flags, num = td[0], td[3]
+            has_items, has_moves = bool(flags & 0x02), bool(flags & 0x01)
+            entry = 8 + (2 if has_items else 0) + (8 if has_moves else 0)
+            base, pend = tpoke.abs_range(i)
+            ob = orig_party[i]
+            for k in range(num):
+                off = base + k * entry
+                if off + entry > pend or k * entry + 8 > len(ob):
+                    break
+                level = struct.unpack_from("<H", buf, off + 2)[0]
+                if pct and level <= 100:
+                    level = min(100, round(level * (100 + pct) / 100))
+                    struct.pack_into("<H", buf, off + 2, level)
+                sp = struct.unpack_from("<H", buf, off + 4)[0]
+                if evo_lv and level >= evo_lv:
+                    if sp not in final_of:
+                        final_of[sp] = self.evolution_chain(sp, rng)[-1]
+                    if final_of[sp] != sp:
+                        sp = final_of[sp]
+                        struct.pack_into("<HH", buf, off + 4, sp, 0)
+                orig = struct.unpack_from("<H", ob, k * entry + 4)[0]
+                if has_moves and (self.s.trainers or sp != orig):
+                    mo = off + 8 + (2 if has_items else 0)
+                    struct.pack_into("<4H", buf, mo, *self.moveset_at_level(sp, level))
+
     def rival_carries_starter(self):
         """Every trainer Pokemon that was originally from one of the three Unova
         starter lines becomes the matching random starter's line, at the same
@@ -596,17 +758,22 @@ class Randomizer:
     # ---- driver ----
     def run(self, progress=lambda msg: None):
         s = self.s
-        if s.rival_starter:  # remember original teams before trainers are randomized
+        difficulty = bool(s.trainer_level or s.force_evolve)
+        if s.rival_starter or difficulty:  # remember original teams first
             self._orig_trparty = self.rom.narc(PATH_TRPARTY).files()
         steps = [
             (s.abilities, "Randomizing abilities", self.randomize_abilities),
+            (bool(s.catch_min), "Raising catch rates", self.apply_catch_rate),
             (s.tm_compat, "Randomizing TM compatibility", self.randomize_tm_compat),
             (s.tm_moves, "Randomizing TM moves", self.randomize_tm_moves),
             (s.wild, "Randomizing wild encounters", self.randomize_wild),
+            (s.grottos, "Randomizing Hidden Grottos", self.randomize_grottos),
+            (s.statics, "Randomizing static, gift & trade Pokemon", self.randomize_statics),
             (s.starters, "Randomizing starters", self.randomize_starters),
             (s.trainers, "Randomizing trainers", self.randomize_trainers),
             (s.rival_starter and s.starters, "Giving the rival your starters' lines",
              self.rival_carries_starter),
+            (difficulty, "Applying trainer difficulty", self.trainer_difficulty),
         ]
         for enabled, msg, fn in steps:
             if enabled:
@@ -618,6 +785,9 @@ class Randomizer:
         L = [f"Boundless Black 2 Randomizer v{__version__} - spoiler log",
              f"Share code: {code}",
              f"Power scaling: {POWER_LABELS[self.s.power]}",
+             f"Min catch rate: {CATCH_LABELS[self.s.catch_min]} | Trainer levels: "
+             f"{TRAINER_LEVEL_LABELS[self.s.trainer_level]} | Fully evolved trainers: "
+             f"{FORCE_EVOLVE_LABELS[self.s.force_evolve]}",
              f"Base ROM fingerprint: {self.rom.input_crc32:08X}"]
         if out_crc is not None:
             L.append(f"Output ROM fingerprint: {out_crc:08X}")
@@ -626,6 +796,11 @@ class Randomizer:
             L.append("== Starters ==")
             for slot, sp in zip(STARTER_SLOTS, self.summary["starters"]):
                 L.append(f"  {slot}: {self.sname(sp)}")
+            L.append("")
+        if "statics" in self.summary:
+            L.append("== Static encounters & gifts (original -> new) ==")
+            for a, b in self.summary["statics"]:
+                L.append(f"  {self.sname(a)} -> {self.sname(b)}")
             L.append("")
         if "rival_chains" in self.summary:
             L.append("== Rival carries starter (trainers that had a Unova starter use these lines) ==")

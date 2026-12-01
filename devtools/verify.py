@@ -18,7 +18,8 @@ from bb2rando.randomizer import (                            # noqa: E402
     PATH_SCRIPTS, PATH_STARTER_GFX, PATH_MOVEDATA, OFF_ABILITIES, OFF_TM_COMPAT,
     TM_COUNT, WILD_SEASON_LEN, WILD_SLOT_AMOUNTS, STARTER_CRY_OVERLAY,
     STARTER_CRY_PREFIX, TM_ITEM_IDS, HM_ITEM_IDS, ITEM_PAL_PREFIX, GAMECODE,
-    POWER_TOLERANCE, CLASS_NAMES)
+    POWER_TOLERANCE, CLASS_NAMES, PATH_GROTTOS, PATH_TRADES, CATCH_MINIMUMS,
+    TRAINER_LEVEL_PCTS, FORCE_EVOLVE_LEVELS, GROTTO_VERSION_LEN, GROTTO_RARITY_LEN)
 
 fails = []
 _min_d = {}
@@ -67,7 +68,8 @@ def main(base_p, out_p, code):
     check(all(not (st < a9o + a9s and a9o < en) for st, en, _ in ranges), "arm9 doesn't overlap any file")
 
     expected_changed = {base.paths[p] for p in (PATH_PERSONAL, PATH_WILD, PATH_TRPARTY,
-                                                PATH_SCRIPTS, PATH_STARTER_GFX)}
+                                                PATH_SCRIPTS, PATH_STARTER_GFX, PATH_GROTTOS,
+                                                PATH_TRADES)}
     tbl, size = struct.unpack_from("<II", O, 0x50)
     check(bytes(O[tbl:tbl + size]) == bytes(B[tbl:tbl + size]),
           "overlay table untouched (starter-selection overlay 316 left vanilla)")
@@ -76,35 +78,46 @@ def main(base_p, out_p, code):
     check(not unexpected, f"no unexpected files modified ({unexpected[:5]})")
 
     pb, po = base.narc(PATH_PERSONAL), out.narc(PATH_PERSONAL)
-    if s.abilities or s.tm_compat:
+    if s.abilities or s.tm_compat or s.catch_min:
         print("[personal data]")
         pool = set(rb.ability_pool())
         names = rb.ability_names()
         check(not any(names[x].strip() in ("Wonder Guard", "Power of Alchemy", "Multitype", "Zen Mode")
                       for x in pool), "banned/unimplemented abilities excluded from the pool")
-        bad_other = bad_abil = bad_tm = 0
+        bad_other = bad_abil = bad_tm = bad_catch = 0
         tm_mask = (1 << TM_COUNT) - 1
+        cmin = CATCH_MINIMUMS[s.catch_min]
         for i in range(1, pb.count()):
             sb, eb = pb.abs_range(i)
             so, eo = po.abs_range(i)
             a, b = bytearray(B[sb:eb]), bytearray(O[so:eo])
-            for o in OFF_ABILITIES:
-                filled_slot2 = (o == OFF_ABILITIES[1] and a[o] == 0 and b[o] == b[OFF_ABILITIES[0]] != 0)
-                if ((a[o] == 0) != (b[o] == 0) and not filled_slot2) or (b[o] and b[o] not in pool):
-                    bad_abil += 1
-            if a[OFF_ABILITIES[0]] and not b[OFF_ABILITIES[1]]:
-                bad_abil += 1  # slot 2 must never be left blank
-            for o in OFF_ABILITIES:
-                a[o] = b[o] = 0
-            ta = int.from_bytes(a[OFF_TM_COMPAT:OFF_TM_COMPAT + 13], "little")
-            tb = int.from_bytes(b[OFF_TM_COMPAT:OFF_TM_COMPAT + 13], "little")
-            if (ta & ~tm_mask) != (tb & ~tm_mask) or bin(ta & tm_mask).count("1") != bin(tb & tm_mask).count("1"):
-                bad_tm += 1
-            a[OFF_TM_COMPAT:OFF_TM_COMPAT + 13] = b[OFF_TM_COMPAT:OFF_TM_COMPAT + 13] = bytes(13)
+            if s.abilities:
+                for o in OFF_ABILITIES:
+                    filled_slot2 = (o == OFF_ABILITIES[1] and a[o] == 0 and b[o] == b[OFF_ABILITIES[0]] != 0)
+                    if ((a[o] == 0) != (b[o] == 0) and not filled_slot2) or (b[o] and b[o] not in pool):
+                        bad_abil += 1
+                if a[OFF_ABILITIES[0]] and not b[OFF_ABILITIES[1]]:
+                    bad_abil += 1  # slot 2 must never be left blank
+                for o in OFF_ABILITIES:
+                    a[o] = b[o] = 0
+            if s.tm_compat:
+                ta = int.from_bytes(a[OFF_TM_COMPAT:OFF_TM_COMPAT + 13], "little")
+                tb = int.from_bytes(b[OFF_TM_COMPAT:OFF_TM_COMPAT + 13], "little")
+                if (ta & ~tm_mask) != (tb & ~tm_mask) or bin(ta & tm_mask).count("1") != bin(tb & tm_mask).count("1"):
+                    bad_tm += 1
+                a[OFF_TM_COMPAT:OFF_TM_COMPAT + 13] = b[OFF_TM_COMPAT:OFF_TM_COMPAT + 13] = bytes(13)
+            if s.catch_min:
+                if b[0x08] != max(a[0x08], cmin):
+                    bad_catch += 1
+                a[0x08] = b[0x08] = 0
             if a != b:
                 bad_other += 1
-        check(bad_abil == 0, f"abilities valid, empty slots kept ({bad_abil} bad)")
-        check(bad_tm == 0, f"HM bits kept + TM counts preserved ({bad_tm} bad)")
+        if s.abilities:
+            check(bad_abil == 0, f"abilities valid, empty slots kept ({bad_abil} bad)")
+        if s.tm_compat:
+            check(bad_tm == 0, f"HM bits kept + TM counts preserved ({bad_tm} bad)")
+        if s.catch_min:
+            check(bad_catch == 0, f"catch rates raised to at least {cmin} ({bad_catch} bad)")
         check(bad_other == 0, f"stats/types/etc untouched ({bad_other} entries differ)")
 
     if s.tm_moves:
@@ -176,10 +189,15 @@ def main(base_p, out_p, code):
         check(all(g.read(k * 2)[:4] == b"RLCN" and len(g.read(12 + k)) == 4656 for k in range(3)),
               "starter sprites/palettes in place")
 
-    if s.trainers:
+    pct = TRAINER_LEVEL_PCTS[s.trainer_level]
+    evo_lv = FORCE_EVOLVE_LEVELS[s.force_evolve]
+    targets = rb.evolution_targets()
+    is_final = lambda sp: not [t for t in targets.get(sp, []) if t in valid]
+    exp_level = lambda lv: min(100, round(lv * (100 + pct) / 100)) if pct and lv <= 100 else lv
+    if s.trainers or pct or evo_lv:
         print("[trainers]")
         tdb, tpb, tpo = base.narc(PATH_TRAINERS), base.narc(PATH_TRPARTY), out.narc(PATH_TRPARTY)
-        bad = other = moves = total = pbad = 0
+        bad = other = moves = total = pbad = lvbad = evbad = 0
         starter_lines = set()
         if s.rival_starter and s.starters:  # those follow your starters instead (checked below)
             for g in rb._starter_offsets():
@@ -199,26 +217,107 @@ def main(base_p, out_p, code):
                     break
                 total += 1
                 sp = struct.unpack_from("<H", O, so + x + 4)[0]
-                if sp not in valid:
-                    bad += 1
                 o_sp = struct.unpack_from("<H", B, sb + x + 4)[0] & 0x7FF
-                if s.power and o_sp not in starter_lines and not power_ok(rb, s, o_sp, sp, valid_list):
+                lv_o = struct.unpack_from("<H", B, sb + x + 2)[0]
+                lv = struct.unpack_from("<H", O, so + x + 2)[0]
+                if lv != exp_level(lv_o):
+                    lvbad += 1
+                evolved = bool(evo_lv and lv >= evo_lv)
+                if evolved and not is_final(sp):
+                    evbad += 1
+                if s.trainers and sp not in valid:
+                    bad += 1
+                if not s.trainers and not evolved and o_sp not in starter_lines and sp != o_sp:
+                    bad += 1  # species must be untouched when trainers aren't randomized
+                if (s.power and s.trainers and not evolved and o_sp not in starter_lines
+                        and not power_ok(rb, s, o_sp, sp, valid_list)):
                     pbad += 1
                 a, b = bytearray(B[sb + x:sb + x + entry]), bytearray(O[so + x:so + x + entry])
-                a[4:8] = b[4:8] = bytes(4)
+                a[2:8] = b[2:8] = bytes(6)
                 if mv:
                     mo = 8 + (2 if it else 0)
-                    lvl = struct.unpack_from("<H", b, 2)[0]
-                    if list(struct.unpack_from("<4H", b, mo)) != ro.moveset_at_level(sp, lvl):
+                    natural = s.trainers or sp != o_sp
+                    want = ro.moveset_at_level(sp, lv) if natural else list(struct.unpack_from("<4H", a, mo))
+                    if list(struct.unpack_from("<4H", b, mo)) != want:
                         moves += 1
                     a[mo:mo + 8] = b[mo:mo + 8] = bytes(8)
                 if a != b:
                     other += 1
-        check(total > 3000 and bad == 0, f"{total} trainer Pokemon, all real species ({bad} bad)")
-        check(moves == 0, f"scripted movesets = natural moveset ({moves} bad)")
-        check(other == 0, f"levels/IVs/items/abilities kept ({other} bad)")
-        if s.power:
+        check(total > 3000 and bad == 0, f"{total} trainer Pokemon, species valid ({bad} bad)")
+        check(moves == 0, f"changed Pokemon get natural movesets, others keep scripted ones ({moves} bad)")
+        check(other == 0, f"IVs/items/abilities kept ({other} bad)")
+        check(lvbad == 0, f"trainer levels = original {'+' + str(pct) + '%' if pct else ''} ({lvbad} bad)")
+        if evo_lv:
+            check(evbad == 0, f"everything Lv {evo_lv}+ is fully evolved ({evbad} bad)")
+        if s.power and s.trainers:
             check(pbad == 0, f"power scaling: class kept + base stat total in range ({pbad} bad)")
+
+    if s.grottos:
+        print("[hidden grottos]")
+        hb, ho = base.narc(PATH_GROTTOS), out.narc(PATH_GROTTOS)
+        bad = kept = n = pbad = 0
+        for i in range(hb.count()):
+            sb, eb_ = hb.abs_range(i)
+            so, _ = ho.abs_range(i)
+            for ver in range(2):
+                for rs in range(3):
+                    o = ver * GROTTO_VERSION_LEN + rs * GROTTO_RARITY_LEN
+                    if o + 24 > eb_ - sb:
+                        continue
+                    for g in range(4):
+                        a_sp = struct.unpack_from("<H", B, sb + o + g * 2)[0]
+                        b_sp = struct.unpack_from("<H", O, so + o + g * 2)[0]
+                        if not a_sp:
+                            continue
+                        n += 1
+                        if b_sp not in valid:
+                            bad += 1
+                        if s.power and not power_ok(rb, s, a_sp, b_sp, valid_list):
+                            pbad += 1
+                        for f_ in (8, 12, 16):  # max level, level, gender
+                            if B[sb + o + f_ + g] != O[so + o + f_ + g]:
+                                kept += 1
+        check(n > 100 and bad == 0, f"{n} grotto slots, all real species ({bad} bad)")
+        check(kept == 0, f"grotto levels & gender ratios kept ({kept} bad)")
+        if s.power:
+            check(pbad == 0, f"power scaling in grottos ({pbad} bad)")
+
+    if s.statics:
+        print("[static, gift & trade Pokemon]")
+        hits = rb.find_static_encounters()   # offsets found in the BASE scripts
+        mapping, bad = {}, 0
+        for f, o, sp, kind in hits:
+            new = struct.unpack_from("<H", O, o)[0]
+            if new not in valid:
+                bad += 1
+            mapping.setdefault(sp, set()).add(new)
+            if kind == "gift" and struct.unpack_from("<H", O, o + 2)[0] != 0:
+                bad += 1
+            if kind == "battle" and B[o + 2:o + 4] != O[o + 2:o + 4]:
+                bad += 1  # level kept
+        check(len(hits) > 100 and bad == 0, f"{len(hits)} static battles/gifts, valid species & levels kept ({bad} bad)")
+        check(all(len(v) == 1 for v in mapping.values()), "each original static maps to one replacement everywhere")
+        news = [next(iter(v)) for v in mapping.values()]
+        check(len(set(news)) == len(news), "no two statics share a replacement")
+        if s.power:
+            pairs = [(a, next(iter(v))) for a, v in mapping.items()]
+            check(all(rb.species_class(a) == rb.species_class(b) for a, b in pairs),
+                  "power scaling: statics keep class (regular/Legendary/Mythical)")
+            tol = POWER_TOLERANCE[s.power]
+            off = [(a, b) for a, b in pairs if abs(rb.bst(a) - rb.bst(b)) > tol]
+            print(f"        {len(pairs) - len(off)}/{len(pairs)} statics within +/-{tol} BST; "
+                  f"{len(off)} used the closest unused total (statics never share a replacement)")
+        tb_, to_ = base.narc(PATH_TRADES), out.narc(PATH_TRADES)
+        tbad = 0
+        for i in range(tb_.count()):
+            sb, eb_ = tb_.abs_range(i)
+            so, _ = to_.abs_range(i)
+            if eb_ - sb >= 0x60:
+                if struct.unpack_from("<I", O, so + 4)[0] not in valid:
+                    tbad += 1
+                if B[sb + 0x0C:eb_] != O[so + 0x0C:so + (eb_ - sb)]:
+                    tbad += 1  # only species/forme may change
+        check(tbad == 0, f"in-game trades give real species, rest untouched ({tbad} bad)")
 
     if s.rival_starter and s.starters:
         print("[rival carries starter]")
@@ -227,8 +326,6 @@ def main(base_p, out_p, code):
         new_st = [struct.unpack_from("<H", O, g[0])[0] for g in offs]
         stage_of = {sp: (k, stg) for k, o in enumerate(orig_st)
                     for stg, sp in enumerate(rb.evolution_chain(o))}
-        targets = rb.evolution_targets()
-
         def reach(start, d):  # species reachable in exactly d evolution steps
             cur = {start}
             for _ in range(d):
@@ -254,13 +351,20 @@ def main(base_p, out_p, code):
                 n += 1
                 slot, stg = stage_of[o_sp]
                 new = struct.unpack_from("<H", O, so + x + 4)[0]
-                depth = min(stg, len(rb.evolution_chain(new_st[slot])) - 1)
-                if new not in reach(new_st[slot], depth):
+                lv = struct.unpack_from("<H", O, so + x + 2)[0]
+                evolved = bool(evo_lv and lv >= evo_lv)
+                if evolved:  # forced to its final form
+                    ok = is_final(new) and any(new in reach(new_st[slot], d) for d in range(4))
+                else:
+                    depth = min(stg, len(rb.evolution_chain(new_st[slot])) - 1)
+                    ok = new in reach(new_st[slot], depth)
+                if not ok:
                     bad += 1
-                seen.setdefault((slot, stg), set()).add(new)
+                seen.setdefault((slot, stg, evolved), set()).add(new)
         check(n >= 40 and bad == 0, f"{n} starter-line trainer Pokemon follow your starters' lines ({bad} bad)")
         check(all(len(v) == 1 for v in seen.values()), "same Pokemon at each stage in every battle")
-        print("        lines:", {f"ball{k} stage{stg}": ro.sname(next(iter(v))) for (k, stg), v in sorted(seen.items())})
+        print("        lines:", {f"ball{k} stage{stg}{' (forced)' if ev else ''}": ro.sname(next(iter(v)))
+                                 for (k, stg, ev), v in sorted(seen.items())})
 
     print()
     print("ALL CHECKS PASSED" if not fails else f"{len(fails)} CHECK(S) FAILED")

@@ -24,6 +24,15 @@ def main(argv=None):
         ap.add_argument(f"--no-{name}", action="store_true")
     ap.add_argument("--any-starters", action="store_true",
                     help="starters can be any Pokemon (default: unevolved ones that evolve)")
+    ap.add_argument("--grottos", action="store_true", help="randomize Hidden Grotto Pokemon")
+    ap.add_argument("--statics", action="store_true",
+                    help="randomize static encounters, gift Pokemon and in-game trades")
+    ap.add_argument("--catch", choices=["off", "easier", "much-easier", "max"], default="off",
+                    help="minimum catch rate (75 / 150 / 255)")
+    ap.add_argument("--trainer-levels", choices=["0", "10", "20", "30", "50"], default="0",
+                    help="boost trainer levels by this percent")
+    ap.add_argument("--fully-evolved", choices=["off", "30", "35", "40", "45", "50"], default="off",
+                    help="trainer Pokemon at/above this level are fully evolved")
     ap.add_argument("--rival-starter", action="store_true",
                     help="rival keeps & evolves a starter (lines of your random starters)")
     ap.add_argument("--power", choices=["off", "strict", "lenient"], default="off",
@@ -42,7 +51,10 @@ def main(argv=None):
                      abilities=not a.no_abilities, tm_moves=not a.no_tm_moves,
                      tm_compat=not a.no_tm_compat,
                      power={"off": 0, "strict": 1, "lenient": 2}[a.power],
-                     rival_starter=a.rival_starter)
+                     rival_starter=a.rival_starter, grottos=a.grottos, statics=a.statics,
+                     catch_min=["off", "easier", "much-easier", "max"].index(a.catch),
+                     trainer_level=["0", "10", "20", "30", "50"].index(a.trainer_levels),
+                     force_evolve=["off", "30", "35", "40", "45", "50"].index(a.fully_evolved))
     res = randomize_file(a.input, a.output, s, a.log, progress=lambda m: print(m, flush=True))
     print(f"Done: {a.output}")
     print(f"Share code:         {res['code']}")
