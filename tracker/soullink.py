@@ -5,18 +5,19 @@ State (persisted as JSON) holds each player's latest parsed save plus manual
 overrides. `compute()` turns that into the board everyone sees:
 
   * each player's encounter per route = the Pokemon they caught there
-    (met location from the save); the ROM's starters count as route "Starter"
+    (met location from the save); the starter counts as route "Starter"
   * links: one per route, across all players
-  * deaths: Pokemon in the graveyard box, Pokemon that vanished from the save
+  * deaths: Pokemon in the player's death box (a box named like the setting,
+    otherwise their LAST PC box), Pokemon that vanished from the save
     (released), or marked dead by hand; one dead member kills the whole link
-  * rule checks: level cap, linked partners must share the party, failed
-    routes, optional type clause and dupes clause
+  * only routes reachable at the group's progress (badges) are listed
+  * rule checks: level cap, linked partners must share the party, failed routes
 """
 import time
 
 from . import gamedata
 
-STATE_VERSION = 1
+STATE_VERSION = 2
 STARTER_ROUTE = "Starter"
 
 
@@ -29,14 +30,9 @@ def new_state(players=3):
         "settings": {
             "players": [f"Player {i + 1}" for i in range(players)],
             "graveyard": "GRAVE",
-            "caps": list(gamedata.DEFAULT_LEVEL_CAPS),
-            "type_clause": False,
-            "dupes_clause": True,
-            "show_tables": False,
         },
         "players": [new_player() for _ in range(players)],
         "manual": {"dead": {}, "alive": {}, "missed": {}, "pick": {}},
-        "events": [],
     }
 
 
@@ -49,7 +45,23 @@ def _key(p, x):
 
 
 # ---------------------------------------------------------------- encounters
+LINK_TRADE_NPC = 30002   # Gen 5 met location of every NPC in-game trade
+TRADE_ROUTE_UNKNOWN = "In-game trade"
+
+
+def _trade_route(mon, gd):
+    """Which in-game trade a traded Pokemon came from: partner's trainer ID, then
+    the received species' evolution family (two trades share a trainer ID)."""
+    fam = lambda sp: gd["species"].get(str(sp), {}).get("family", sp)
+    cands = [t for t in gd.get("trades", []) if t["ot"] == mon.get("tid")]
+    if len(cands) > 1:
+        cands = [t for t in cands if fam(t["gives"]) == fam(mon["species"])] or cands
+    return cands[0]["route"] if cands else TRADE_ROUTE_UNKNOWN
+
+
 def _route_of(mon, gd):
+    if mon["met_location"] == LINK_TRADE_NPC:
+        return _trade_route(mon, gd)
     places = gd["places"]
     place = places[mon["met_location"]] if mon["met_location"] < len(places) else f"Location {mon['met_location']}"
     # The starter is received at Lv 5 in the starter town (wild Pokemon there are
@@ -59,25 +71,43 @@ def _route_of(mon, gd):
     return place
 
 
+def grave_box_index(save, graveyard_name):
+    """The box whose name matches the setting, otherwise the last PC box."""
+    want = (graveyard_name or "").strip().lower()
+    for i, box in enumerate(save["boxes"]):
+        if want and box["name"].strip().lower() == want:
+            return i
+    return len(save["boxes"]) - 1
+
+
 def _player_mons(save, gd, graveyard):
     """All non-egg Pokemon in a save, party first, each tagged with where it is."""
+    grave = grave_box_index(save, graveyard)
     out = []
     for m in save["party"]:
         if not m["is_egg"]:
-            out.append(dict(m, where="Party", in_party=True, in_grave=False))
+            out.append(dict(m, where="Party", in_party=True, in_grave=False, box=None))
     for b, box in enumerate(save["boxes"]):
-        grave = bool(graveyard) and box["name"].strip().lower() == graveyard.strip().lower()
         for m in box["mons"]:
             if not m["is_egg"]:
-                out.append(dict(m, where=box["name"], in_party=False, in_grave=grave))
+                out.append(dict(m, where=box["name"], in_party=False, in_grave=(b == grave), box=b))
     for m in out:
         m["route"] = _route_of(m, gd)
     return out
 
 
 def _cap(settings, badges):
-    caps = settings["caps"]
+    """Boundless Black 2's level caps are fixed by the hack (Normal mode)."""
+    caps = gamedata.DEFAULT_LEVEL_CAPS
     return caps[badges] if badges < len(caps) else None
+
+
+PUBLIC_MON_FIELDS = ("pid", "species", "name", "nickname", "level", "where", "route",
+                     "dead", "fainted", "in_party", "gone", "box")
+
+
+def _public(m):
+    return {k: m.get(k) for k in PUBLIC_MON_FIELDS}
 
 
 def compute(state, gd):
@@ -93,26 +123,32 @@ def compute(state, gd):
         display = st["players"][p]
         if save and display == f"Player {p + 1}" and save.get("trainer"):
             display = save["trainer"]  # default name -> show the in-game trainer name
-        info = {"name": display, "uploaded": pl["uploaded"], "filename": pl["filename"],
-                "save": None, "cap": None, "party": [], "warnings": [], "deaths": 0}
+        info = {"name": display, "uploaded": pl["uploaded"], "save": None, "cap": None,
+                "party": [], "boxes": [], "dead": [], "grave_box": None, "warnings": []}
         if not save:
             players.append(info)
             continue
         mons = _player_mons(save, gd, st["graveyard"])
         present = {m["pid"] for m in mons}
-        # Pokemon that were seen before but are gone now were released -> dead
-        for pid, old in pl["seen"].items():
+        for pid, old in pl["seen"].items():  # seen before, gone now -> released
             if int(pid) not in present:
-                gone = dict(old, where="Released / gone", in_party=False, in_grave=False, gone=True)
-                mons.append(gone)
+                mons.append(dict(old, where="Released", in_party=False, in_grave=False, gone=True, box=None))
         for m in mons:
             k = _key(p, m["pid"])
-            m["dead"] = (k in manual["dead"] or m.get("in_grave") or m.get("gone", False)) and k not in manual["alive"]
-            m["fainted"] = m.get("in_party") and m.get("hp", 1) == 0 and not m["dead"]
+            m["dead"] = bool((k in manual["dead"] or m.get("in_grave") or m.get("gone")) and k not in manual["alive"])
+            m["fainted"] = bool(m.get("in_party") and m.get("hp", 1) == 0 and not m["dead"])
             m["name"] = sname(m["species"])
-        info["save"] = {k: save[k] for k in ("trainer", "tid", "playtime", "badges", "zone")}
+        gi = grave_box_index(save, st["graveyard"])
+        info["save"] = {k: save[k] for k in ("trainer", "tid", "playtime", "badges")}
         info["save"]["location"] = gd["zone_place"].get(str(save["zone"]), "")
         info["cap"] = _cap(st, save["badges"])
+        info["grave_box"] = save["boxes"][gi]["name"]
+        info["party"] = [_public(m) for m in mons if m.get("in_party")]
+        info["dead"] = [_public(m) for m in mons if m["dead"]]
+        for b, box in enumerate(save["boxes"]):
+            box_mons = [_public(m) for m in mons if m.get("box") == b]
+            if box_mons or b == gi:
+                info["boxes"].append({"name": box["name"], "grave": b == gi, "mons": box_mons})
         # one encounter per route: manual pick, else party first, then box order
         routes = {}
         for m in mons:
@@ -121,62 +157,73 @@ def compute(state, gd):
             pick = manual["pick"].get(_key(p, route))
             chosen = next((c for c in cands if c["pid"] == pick), cands[0])
             by_route.setdefault(route, [None] * n)[p] = {
-                "mon": chosen, "others": len(cands) - 1,
-                "candidates": [{"pid": c["pid"], "name": c["name"], "nickname": c["nickname"],
-                                "where": c["where"]} for c in cands] if len(cands) > 1 else []}
+                "mon": _public(chosen),
+                "candidates": [_public(c) for c in cands] if len(cands) > 1 else []}
         for k in manual["missed"]:
             pp, route = k.split(":", 1)
             if int(pp) == p:
                 slot = by_route.setdefault(route, [None] * n)
                 if slot[p] is None:
                     slot[p] = {"missed": True}
-        info["party"] = [m for m in mons if m.get("in_party")]
-        info["deaths"] = sum(1 for m in mons if m["dead"])
+        info["_mons"] = mons
         players.append(info)
 
-    # links
+    # routes reachable at the group's progress (+ anything already used)
+    badges = max((pl["save"]["badges"] for pl in players if pl["save"]), default=0)
+    reachable = [STARTER_ROUTE] + [r for r in gd["routes"] if gamedata.route_badges(r) <= badges]
     order = {r: i for i, r in enumerate([STARTER_ROUTE] + gd["routes"])}
+    shown = sorted(set(reachable) | set(by_route), key=lambda r: (order.get(r, 10_000), r))
+
     links = []
-    for route in sorted(by_route, key=lambda r: (order.get(r, 10_000), r)):
-        members = by_route[route]
+    for route in shown:
+        members = by_route.get(route, [None] * n)
         caught = [m for m in members if m and "mon" in m]
-        missed = [m for m in members if m and m.get("missed")]
         if any(m["mon"]["dead"] for m in caught):
             status = "dead"
-        elif missed:
+        elif any(m and m.get("missed") for m in members):
             status = "failed"
         elif len(caught) == n:
             status = "alive"
-        else:
+        elif caught:
             status = "partial"
-        links.append({"route": route, "status": status, "members": members,
-                      "manual_missed": [bool(manual["missed"].get(_key(p, route))) for p in range(n)]})
+        else:
+            status = "open"
+        links.append({"route": route, "status": status, "members": members})
     link_of = {}
     for L in links:
         for p, m in enumerate(L["members"]):
             if m and "mon" in m:
                 link_of[(p, m["mon"]["pid"])] = L
 
-    # rule checks
-    families_seen = [set() for _ in range(n)]
+    # encounters still to do on reachable routes, plus in-game trades
+    uploaded = [p for p, pl in enumerate(players) if pl["save"]]
+    left, trades_left = [], []
     for L in links:
-        for p, m in enumerate(L["members"]):
-            if m and "mon" in m:
-                fam = species.get(str(m["mon"]["species"]), {}).get("family")
-                m["dupe"] = st["dupes_clause"] and fam in families_seen[p]
-                families_seen[p].add(fam)
+        if L["route"] == STARTER_ROUTE or L["route"] not in reachable:
+            continue
+        need = [p for p in uploaded if L["members"][p] is None]
+        if need and L["status"] not in ("dead", "failed"):
+            left.append({"route": L["route"], "need": need})
+    for t in gd.get("trades", []):
+        members = by_route.get(t["route"], [None] * n)
+        need = [p for p in uploaded if members[p] is None]
+        if need:
+            trades_left.append({"route": t["route"], "need": need})
+
+    # rule checks
     for p, info in enumerate(players):
+        mons = info.pop("_mons", [])
         if not info["save"]:
             continue
         w = info["warnings"]
-        for m in info["party"]:
+        for m in (x for x in mons if x.get("in_party")):
             L = link_of.get((p, m["pid"]))
             label = f"{m['nickname'] or m['name']} ({m['name']})"
             if info["cap"] is not None and m.get("level", 0) > info["cap"]:
                 w.append({"level": "bad", "text": f"{label} is Lv {m['level']}, over the level cap of {info['cap']}."})
             if m["fainted"]:
-                w.append({"level": "bad", "text": f"{label} has fainted. If it died, move it to the "
-                          f"'{st['graveyard']}' box or mark it dead."})
+                w.append({"level": "bad", "text": f"{label} had fainted when you saved. If it died, put it in "
+                          f"your death box ({info['grave_box']}) or mark it dead."})
             if L is None:
                 continue
             if L["status"] == "dead" and not m["dead"]:
@@ -189,62 +236,25 @@ def compute(state, gd):
                         w.append({"level": "warn", "text": f"{label} is in your party, but its partner "
                                   f"{other['mon']['nickname'] or other['mon']['name']} isn't in "
                                   f"{players[q]['name']}'s party."})
-        if st["type_clause"]:
-            seen_types = {}
-            for m in info["party"]:
-                t = species.get(str(m["species"]), {}).get("types", ["?"])[0]
-                if t in seen_types:
-                    w.append({"level": "warn", "text": f"Type clause: {m['name']} and {seen_types[t]} share the {t} type."})
-                seen_types.setdefault(t, m["name"])
 
-    alive = sum(1 for L in links if L["status"] == "alive")
-    dead = sum(1 for L in links if L["status"] == "dead")
     return {
         "rev": state["rev"],
         "run": state["run"],
         "settings": st,
+        "badges": badges,
         "players": players,
         "links": links,
-        "stats": {"alive": alive, "dead": dead, "failed": sum(1 for L in links if L["status"] == "failed"),
-                  "routes_used": len(links), "routes_total": len(gd["routes"]) + 1},
-        "events": state["events"][-60:],
+        "left": left,
+        "trades_left": trades_left,
+        "dead_count": sum(len(p["dead"]) for p in players),
         "history": state["history"],
     }
 
 
 # ---------------------------------------------------------------- mutations
-def _event(state, text, level="info"):
-    state["events"].append({"ts": time.time(), "text": text, "level": level, "rev": state["rev"]})
-    state["events"] = state["events"][-300:]
-
-
-def _diff_events(state, before, after):
-    """Turn changes between two computed boards into human-readable events."""
-    old = {L["route"]: L for L in before["links"]}
-    for L in after["links"]:
-        o = old.get(L["route"])
-        if L["status"] == "dead" and (o is None or o["status"] != "dead"):
-            who = [f"{after['players'][p]['name']}'s {m['mon']['name']}" for p, m in enumerate(L["members"])
-                   if m and "mon" in m and m["mon"]["dead"]]
-            _event(state, f"💀 The {L['route']} link died ({', '.join(who)}). Its partners must go too.", "death")
-        elif L["status"] == "failed" and (o is None or o["status"] != "failed"):
-            _event(state, f"✖ {L['route']} failed. Everyone's catch from there must be released.", "death")
-        for p, m in enumerate(L["members"]):
-            om = o["members"][p] if o and p < len(o["members"]) else None
-            if m and "mon" in m and not (om and "mon" in om):
-                _event(state, f"{after['players'][p]['name']} caught {m['mon']['name']} on {L['route']}.")
-    for p, (a, b) in enumerate(zip(before["players"], after["players"])):
-        if a["save"] and b["save"] and b["save"]["badges"] > a["save"]["badges"]:
-            _event(state, f"🏅 {b['name']} earned badge #{b['save']['badges']}. "
-                          f"New level cap: {b['cap'] if b['cap'] is not None else 'none'}.", "badge")
-
-
 def mutate(state, gd, fn):
-    """Apply fn(state), bump the revision and log what changed on the board."""
-    before = compute(state, gd)
     fn(state)
     state["rev"] += 1
-    _diff_events(state, before, compute(state, gd))
 
 
 def upload(state, gd, player, parsed, filename):
@@ -262,8 +272,9 @@ def new_run(state, gd, reason):
     view = compute(state, gd)
     state["history"].append({
         "run": state["run"], "ended": time.time(), "reason": reason or "",
-        "links_alive": view["stats"]["alive"], "links_dead": view["stats"]["dead"],
-        "badges": max((p["save"]["badges"] for p in view["players"] if p["save"]), default=0),
+        "links_alive": sum(1 for L in view["links"] if L["status"] == "alive"),
+        "links_dead": sum(1 for L in view["links"] if L["status"] == "dead"),
+        "badges": view["badges"],
     })
     keep_settings = state["settings"]
     fresh = new_state(len(state["players"]))
@@ -271,4 +282,13 @@ def new_run(state, gd, reason):
     fresh["rev"] = state["rev"] + 1
     state.clear()
     state.update(fresh)
-    _event(state, f"🔁 Run #{state['run']} started.", "badge")
+
+
+def migrate(state):
+    """Bring a state file from an older tracker version up to date."""
+    st = state.setdefault("settings", {})
+    for k in ("type_clause", "dupes_clause", "show_tables", "caps"):
+        st.pop(k, None)
+    state.pop("events", None)
+    state["version"] = STATE_VERSION
+    return state

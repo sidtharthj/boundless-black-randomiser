@@ -16,35 +16,31 @@
       <div class="sub">Boundless Black 2 · <span id="romcrc"></span></div>
     </div>
   </div>
-  <div class="chips" id="chips"></div>
-  <div class="actions">
-    <button class="btn ghost" id="btn-notify" title="Get a notification when a linked Pokémon dies">🔔 Notifications</button>
-    <button class="btn ghost" id="btn-settings">⚙ Settings</button>
-    <button class="btn danger" id="btn-newrun">↻ New run</button>
-  </div>
+  <span class="chip run" id="run"></span>
 </header>
 
 <main>
   <section id="players" class="players"></section>
 
+  <nav class="toolbar">
+    <div class="tools">
+      <button class="btn tool" id="btn-boxes">📦 Boxes</button>
+      <button class="btn tool" id="btn-grave">✝ Graveyard <span class="count" id="dead-count"></span></button>
+      <button class="btn tool" id="btn-encounters">🌿 Possible encounters <span class="count" id="left-count"></span></button>
+    </div>
+    <div class="tools">
+      <button class="btn ghost small" id="btn-settings">⚙ Settings</button>
+      <button class="btn danger small" id="btn-newrun">↻ New run</button>
+    </div>
+  </nav>
+
   <section class="panel">
     <div class="panel-head">
       <h2>Route board</h2>
-      <label class="toggle"><input type="checkbox" id="show-all"> Show routes nobody has used yet</label>
+      <span class="pmeta" id="progress"></span>
     </div>
     <div class="board-wrap"><table class="board" id="board"></table></div>
   </section>
-
-  <div class="two-col">
-    <section class="panel">
-      <div class="panel-head"><h2>Graveyard</h2></div>
-      <div id="graveyard" class="graveyard"></div>
-    </section>
-    <section class="panel">
-      <div class="panel-head"><h2>Activity</h2></div>
-      <ul id="events" class="events"></ul>
-    </section>
-  </div>
 
   <section class="panel" id="history-panel" hidden>
     <div class="panel-head"><h2>Past runs</h2></div>

@@ -91,23 +91,30 @@ every season, so a route never changes under you mid-run.
 
 ### Soul Link tracker (one person hosts, everyone uses a link)
 
-A shared web page for your run. Each player uploads their `.sav`, and the page shows:
+A shared web page for your run. It's **spoiler-free**: it never shows which Pokémon a route
+or trade can give you. Everything is read from the `.sav` files you upload:
 
-- **Everyone's party**: sprites, levels and HP, with a red warning when someone is **over
-  the level cap** for their badge count. The caps are Boundless Black 2's Normal-mode
-  caps (15 → 21 → 28 → 34 → 38 → 45 → 53 → 58 → 74) and can be edited in Settings.
-- **The route board**: every encounter location in story order, with each player's catch
-  there **linked** across all of you. Turn on *Show routes nobody has used yet* to see
-  which routes are still open, and turn on *possible encounters* in Settings to see each
-  route's randomized Pokémon.
-- **Deaths**: put a dead Pokémon in a box named **GRAVE** (the name can be changed in
-  Settings), release it, or click it and choose *Mark dead*. Its whole link dies and its
-  partners get flagged: *"Its link from Route 19 is dead. Release it or box it for good."*
+- **Everyone's party**, with a red warning when a Pokémon is **over the level cap**. The
+  caps are Boundless Black 2's Normal-mode caps (15 → 21 → 28 → 34 → 38 → 45 → 53 → 58 →
+  74, none after the Champion) and are worked out from your badges.
+- **The route board** shows only routes you can **reach at your current progress** (by
+  badge count), plus any route someone has already used. For each route, it shows each
+  player's catch there **linked** across all of you.
+- **Click any Pokémon**, in a party, on the board or in a box, to see what it's linked to
+  in everyone else's game.
+- **📦 Boxes**: everyone's PC boxes.
+- **✝ Graveyard**: all players' dead Pokémon side by side. A Pokémon is dead if it's in
+  your **death box** or you released it. The death box is a box named **GRAVE** (the name
+  can be changed in Settings). If you don't have one, **your last PC box** is the death
+  box. When one Pokémon in a link dies, the whole link dies and its partners get flagged:
+  *"Its link from Route 19 is dead. Release it or box it for good."*
+- **🌿 Possible encounters**: the reachable routes and **in-game trades** that still have
+  an encounter available. Trades count as encounters and are listed by what the NPC asks
+  for (e.g. *Trade: wants Cottonee*). When you do a trade, the tracker recognises the
+  traded Pokémon in your save.
 - **Rule checks**: linked partners must be in the party together, and a route that
-  someone failed fails for everyone. There are optional **type clause** and **dupes
-  clause** checks.
-- **Run number** with a *Past runs* history, a death counter, an activity feed, and
-  **browser notifications** when a linked Pokémon dies.
+  someone failed fails for everyone.
+- **Run number**, with a *Past runs* history.
 
 **Hosting it (the host needs Python 3):**
 
@@ -128,9 +135,8 @@ anything important happens.
 
 - If your first encounter on a route **ran away, fainted or was missed**, click your
   empty cell on that route and choose *Mark encounter missed*. That fails the route for
-  everyone, as Soul Link rules require.
-- If you caught two Pokémon on one route (e.g. a gift), click the cell to choose which one
-  counts.
+  everyone, as Soul Link rules require. It's the only thing a save can't show.
+- If you caught two Pokémon on one route (e.g. a gift), click it to choose which one counts.
 
 The tracker reads only what's in your save. It sees what you **caught** and where, but not
 what fled, so missed encounters need that one click.

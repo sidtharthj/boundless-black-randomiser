@@ -36,16 +36,15 @@ class Tracker:
         self.lock = threading.Lock()
         if os.path.exists(state_path):
             with open(state_path, encoding="utf-8") as f:
-                self.state = json.load(f)
+                self.state = soullink.migrate(json.load(f))
         else:
             self.state = soullink.new_state(players)
         self._view, self._view_rev = None, None
-        # public subset of game data for the page
+        # public subset of game data for the page. No encounter tables: the
+        # tracker is spoiler-free, so they never leave the host.
         gd = self.gd
         self.public_gd = json.dumps({
-            "species": {k: {"name": v["name"], "types": v["types"], "dex": v["dex"]} for k, v in gd["species"].items()},
-            "routes": [soullink.STARTER_ROUTE] + gd["routes"],
-            "encounters": gd["encounters"],
+            "species": {k: {"name": v["name"], "dex": v["dex"]} for k, v in gd["species"].items()},
             "rom_crc": gd["rom_crc"],
         }, ensure_ascii=False).encode("utf-8")
 
@@ -213,11 +212,6 @@ def make_handler(tr: Tracker):
                     st["players"] = names
                 if "graveyard" in req:
                     st["graveyard"] = str(req["graveyard"])[:20]
-                if "caps" in req:
-                    st["caps"] = [max(1, min(100, int(x))) for x in req["caps"]][:20]
-                for k in ("type_clause", "dupes_clause", "show_tables"):
-                    if k in req:
-                        st[k] = bool(req[k])
             tr.change(lambda: soullink.mutate(tr.state, tr.gd, apply))
             self.send(200, b'{"ok": true}')
 

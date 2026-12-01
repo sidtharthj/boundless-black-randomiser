@@ -19,7 +19,7 @@ from bb2rando.randomizer import (                                       # noqa: 
     WILD_SLOT_AMOUNTS, WILD_TYPE_NAMES, TYPE_NAMES)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-CACHE_VERSION = 4
+CACHE_VERSION = 5
 
 # Level caps (Normal difficulty) by number of Unova badges; no cap after 8.
 DEFAULT_LEVEL_CAPS = [15, 21, 28, 34, 38, 45, 53, 58, 74]
@@ -42,6 +42,31 @@ PROGRESSION = [
     "Route 10", "Underground Ruins", "Rock Peak Chamber", "Iceberg Chamber",
     "Iron Chamber", "Nature Preserve", "Pledge Grove", "Flower Paradise",
 ]
+
+
+# Badges you'll have when a route becomes reachable in Black 2's story. Routes
+# not listed (postgame areas) open at 8 badges. Used to hide routes you can't
+# reach yet; any route someone has already used is always shown.
+ROUTE_BADGES = {
+    "Aspertia City": 0, "Route 19": 0, "Floccesy Ranch": 0, "Route 20": 0,
+    "Virbank City": 1, "Virbank Complex": 1,
+    "Castelia City": 2, "Castelia Sewers": 2, "Relic Passage": 2, "Route 4": 2,
+    "Desert Resort": 2, "Relic Castle": 2,
+    "Nimbasa City": 3, "Route 16": 3, "Lostlorn Forest": 3,
+    "Route 5": 4, "Driftveil Drawbridge": 4,
+    "Route 6": 5, "Chargestone Cave": 5, "Clay Tunnel": 5, "Mistralton City": 5,
+    "Mistralton Cave": 5, "Guidance Chamber": 5, "Route 7": 5, "Celestial Tower": 5,
+    "Twist Mountain": 6, "Reversal Mountain": 6, "Strange House": 6, "Undella Town": 6,
+    "Undella Bay": 6, "Route 13": 6, "Lacunosa Town": 6, "Route 12": 6,
+    "Village Bridge": 6, "Route 11": 6, "Opelucid City": 6,
+    "Route 9": 7, "Route 21": 7, "Route 22": 7, "Humilau City": 7, "Seaside Cave": 7,
+    "Giant Chasm": 8, "Route 23": 8, "Victory Road": 8,
+}
+POSTGAME_BADGES = 8
+
+
+def route_badges(route):
+    return ROUTE_BADGES.get(route, POSTGAME_BADGES)
 
 
 def _norm(s):
@@ -150,6 +175,28 @@ def build(rom_path):
     order = {p: i for i, p in enumerate(PROGRESSION)}
     routes = sorted(encounters, key=lambda p: (order.get(p, 10_000), p))
 
+    # In-game NPC trades. Skip the Xtransceiver phone trades (dozens of entries
+    # that all request the same Pokemon) and the White 2 half of version pairs.
+    trades = []
+    tr = rom.narc("/a/1/6/3")
+    rows = []
+    for i in range(tr.count()):
+        b = tr.read(i)
+        if len(b) >= 0x60:
+            rows.append((i, struct.unpack_from("<I", b, 4)[0], struct.unpack_from("<I", b, 0x5C)[0],
+                         struct.unpack_from("<H", b, 0x34)[0]))
+    wanted = {}
+    for _, _, w, _ in rows:
+        wanted[w] = wanted.get(w, 0) + 1
+    seen_pairs = set()
+    for i, gives, wants, ot in rows:
+        if wanted[wants] >= 5 or (wants, gives) in seen_pairs:
+            continue
+        seen_pairs.add((gives, wants))
+        if str(wants) in {str(k) for k in species} and str(gives) in {str(k) for k in species}:
+            trades.append({"id": i, "gives": gives, "wants": wants, "ot": ot,
+                           "route": f"Trade: wants {species[wants]['name']}"})
+
     starters, starter_place = [], "Aspertia City"
     try:
         starters = [struct.unpack_from("<H", buf, offs[0])[0] for offs in r._starter_offsets()]
@@ -165,6 +212,7 @@ def build(rom_path):
         "routes": routes,
         "encounters": {p: {m: v for m, v in t.items()} for p, t in encounters.items()},
         "starters": starters,
+        "trades": trades,
         "starter_place": starter_place,
         "type_names": TYPE_NAMES,
     }

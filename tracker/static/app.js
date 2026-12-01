@@ -19,7 +19,7 @@ function h(tag, attrs, ...kids) {
 }
 
 let KEY = localStorage.getItem("soullink-key") || "";
-let GD = null, VIEW = null, REV = null, SEEN_EVENT_REV = null;
+let GD = null, VIEW = null, REV = null;
 const STATUS_LABEL = { alive: "Linked ✓", partial: "Waiting", dead: "Dead", failed: "Failed", open: "Open" };
 
 // ------------------------------------------------------------------ api
@@ -52,34 +52,33 @@ function ago(ts) {
 function toast(text, bad = false) {
   const t = h("div", { class: "toast" + (bad ? " bad" : ""), text });
   $("#toasts").append(t);
-  setTimeout(() => t.remove(), 6000);
+  setTimeout(() => t.remove(), 5000);
 }
 const monLabel = (m) => (m.nickname && m.nickname !== m.name ? m.nickname : m.name);
+const linkOf = (route) => VIEW.links.find((l) => l.route === route);
+
+// A clickable Pokemon tile (party, boxes, graveyard) that opens its link.
+function monTile(m, extraClass = "") {
+  return h("button", { class: `tile ${extraClass}${m.dead ? " dead" : ""}`,
+    title: `${m.name} · caught on ${m.route}`, onclick: () => openLink(m.route) },
+    sprite(m.species),
+    h("span", { class: "nm", text: monLabel(m) }),
+    h("span", { class: "lv", text: m.level ? `Lv ${m.level}` : "" }));
+}
 
 // ------------------------------------------------------------------ render
 function render() {
-  renderChips();
+  $("#run").textContent = `Run #${VIEW.run}`;
+  $("#dead-count").textContent = VIEW.dead_count ? `(${VIEW.dead_count})` : "";
+  $("#left-count").textContent = `(${VIEW.left.length + VIEW.trades_left.length} left)`;
+  $("#progress").textContent = `Routes reachable with ${VIEW.badges} badge${VIEW.badges === 1 ? "" : "s"}`;
   renderPlayers();
   renderBoard();
-  renderGraveyard();
-  renderEvents();
   renderHistory();
 }
 
-function renderChips() {
-  const s = VIEW.stats;
-  $("#chips").replaceChildren(
-    h("span", { class: "chip run" }, "Run ", h("b", { text: `#${VIEW.run}` })),
-    h("span", { class: "chip good" }, "Links alive ", h("b", { text: s.alive })),
-    h("span", { class: "chip bad" }, "Dead ", h("b", { text: s.dead })),
-    h("span", { class: "chip warn" }, "Failed ", h("b", { text: s.failed })),
-    h("span", { class: "chip" }, "Routes used ", h("b", { text: `${s.routes_used}/${s.routes_total}` })),
-  );
-}
-
 function renderPlayers() {
-  const root = $("#players");
-  root.replaceChildren(...VIEW.players.map((p, i) => {
+  $("#players").replaceChildren(...VIEW.players.map((p, i) => {
     const sv = p.save;
     const input = h("input", { type: "file", accept: ".sav,.dsv", onchange: (e) => upload(i, e.target.files[0]) });
     const head = h("div", { class: "pcard-head" },
@@ -87,94 +86,50 @@ function renderPlayers() {
         h("div", { class: "pname", text: p.name }),
         h("div", { class: "pmeta", text: sv ? `${sv.trainer} · TID ${sv.tid} · ${sv.playtime} · ${sv.location || "?"}` : "No save uploaded yet" }),
         sv ? h("div", { class: "badges", title: `${sv.badges} badge(s)` },
-          ...Array.from({ length: 8 }, (_, k) => h("span", { class: "badge-dot" + (k < sv.badges ? " on" : "") }))) : null,
-      ),
-      sv ? h("span", { class: "cap", text: p.cap != null ? `Level cap ${p.cap}` : "No level cap" }) : null,
-    );
+          Array.from({ length: 8 }, (_, k) => h("span", { class: "badge-dot" + (k < sv.badges ? " on" : "") }))) : null),
+      sv ? h("span", { class: "cap", text: p.cap != null ? `Level cap ${p.cap}` : "No level cap" }) : null);
     const up = h("div", { class: "upload" },
       h("label", { class: "btn primary small" }, "⬆ Upload .sav", input),
-      h("span", { class: "uploaded", text: p.uploaded ? `updated ${ago(p.uploaded)}` : "" }));
+      h("span", { class: "uploaded", text: p.uploaded ? `saved ${ago(p.uploaded)}` : "" }));
     let party;
-    if (!sv) party = h("div", { class: "nosave", text: "Upload this player's .sav (melonDS saves it next to the ROM)." });
+    if (!sv) party = h("div", { class: "nosave", text: "Save in-game, then upload your .sav (melonDS keeps it next to the ROM)." });
     else {
       const slots = p.party.map((m) => {
-        const over = p.cap != null && m.level > p.cap;
-        const pct = m.hp_max ? Math.round((100 * m.hp) / m.hp_max) : 0;
-        return h("div", { class: "slot" + (over ? " over" : "") + (m.dead ? " dead" : ""), title: `${m.name} · met ${m.route}` },
-          sprite(m.species),
-          h("div", { class: "nm", text: monLabel(m) }),
-          h("div", { class: "lv", text: `Lv ${m.level}${m.fainted ? " · fainted" : ""}` }),
-          h("div", { class: "hp" }, h("i", { style: `width:${pct}%;${pct < 25 ? "background:var(--bad)" : pct < 50 ? "background:var(--warn)" : ""}` })));
+        const t = monTile(m, "slot");
+        if (p.cap != null && m.level > p.cap) t.classList.add("over");
+        return t;
       });
       while (slots.length < 6) slots.push(h("div", { class: "slot empty", text: "—" }));
       party = h("div", { class: "party" }, slots);
     }
-    const warns = p.warnings.length ? h("ul", { class: "warnings" },
-      p.warnings.map((w) => h("li", { class: w.level, text: w.text }))) : null;
+    const warns = p.warnings.length ? h("ul", { class: "warnings" }, p.warnings.map((w) => h("li", { class: w.level, text: w.text }))) : null;
     return h("article", { class: "pcard" }, head, up, party, warns);
   }));
 }
 
 function cellFor(link, p) {
   const m = link.members[p];
-  let cell;
   if (m && m.mon) {
     const mon = m.mon;
     const sub = [mon.nickname && mon.nickname !== mon.name ? mon.name : null, mon.level ? `Lv ${mon.level}` : null, mon.where]
       .filter(Boolean).join(" · ");
-    cell = h("div", { class: "cell" + (mon.dead ? " dead" : "") },
+    return h("button", { class: "cell" + (mon.dead ? " dead" : ""), onclick: () => openLink(link.route) },
       sprite(mon.species, "sprite sm"),
-      h("div", { class: "txt" }, h("span", { class: "t1", text: monLabel(mon) }), h("span", { class: "t2", text: sub }),
-        m.mon.dupe || m.dupe ? h("span", { class: "dupe", text: "dupe (dupes clause)" }) : null,
-        m.others ? h("span", { class: "t2", text: `+${m.others} more caught here` }) : null));
-  } else if (m && m.missed) {
-    cell = h("div", { class: "cell missed", text: "✖ missed" });
-  } else {
-    cell = h("div", { class: "cell none", text: "—" });
+      h("span", { class: "txt" }, h("span", { class: "t1", text: monLabel(mon) }), h("span", { class: "t2", text: sub })));
   }
+  const missed = m && m.missed;
+  const cell = h("button", { class: "cell " + (missed ? "missed" : "none"), text: missed ? "✖ missed" : "—" });
   cell.addEventListener("click", (e) => openMenu(e, link, p));
   return cell;
 }
 
 function renderBoard() {
-  const showAll = $("#show-all").checked;
-  let links = VIEW.links.slice();
-  if (showAll) {
-    const used = new Set(links.map((l) => l.route));
-    const n = VIEW.players.length;
-    for (const r of GD.routes) if (!used.has(r))
-      links.push({ route: r, status: "open", members: Array(n).fill(null), manual_missed: Array(n).fill(false) });
-    const order = new Map(GD.routes.map((r, i) => [r, i]));
-    links.sort((a, b) => (order.get(a.route) ?? 1e4) - (order.get(b.route) ?? 1e4));
-  }
   const head = h("tr", {}, h("th", { text: "Route" }), VIEW.players.map((p) => h("th", { text: p.name })), h("th", { text: "Link" }));
-  const rows = links.map((L) => {
-    const pool = VIEW.settings.show_tables && GD.encounters[L.route] ? h("div", { class: "pool" },
-      Object.entries(GD.encounters[L.route]).map(([meth, mons]) =>
-        [h("span", { class: "m", text: meth }), mons.map((sp) => { const i = sprite(sp); i.title = spName(sp); return i; })])) : null;
-    return h("tr", { class: L.status },
-      h("td", {}, L.route, pool),
-      L.members.map((_, p) => h("td", {}, cellFor(L, p))),
-      h("td", {}, h("span", { class: `status ${L.status}`, text: STATUS_LABEL[L.status] || L.status })));
-  });
+  const rows = VIEW.links.map((L) => h("tr", { class: L.status },
+    h("td", { text: L.route }),
+    L.members.map((_, p) => h("td", {}, cellFor(L, p))),
+    h("td", {}, h("span", { class: `status ${L.status}`, text: STATUS_LABEL[L.status] || L.status }))));
   $("#board").replaceChildren(h("thead", {}, head), h("tbody", {}, rows));
-}
-
-function renderGraveyard() {
-  const dead = VIEW.links.filter((l) => l.status === "dead" || l.status === "failed");
-  if (!dead.length) return $("#graveyard").replaceChildren(h("div", { class: "empty-note", text: "No losses yet. Keep it that way." }));
-  $("#graveyard").replaceChildren(...dead.map((L) => h("div", { class: "grave" },
-    h("span", { class: "route", text: L.route }),
-    h("span", { class: `status ${L.status}`, text: STATUS_LABEL[L.status] }),
-    h("div", { class: "mons" }, L.members.map((m) => (m && m.mon ? sprite(m.mon.species, "sprite sm") : null))),
-    h("span", { class: "pmeta", text: L.members.map((m, p) => (m && m.mon ? `${VIEW.players[p].name}: ${monLabel(m.mon)}` : null)).filter(Boolean).join(" · ") }))));
-}
-
-function renderEvents() {
-  const evs = VIEW.events.slice().reverse();
-  $("#events").replaceChildren(...(evs.length ? evs.map((e) => h("li", { class: e.level },
-    h("time", { text: new Date(e.ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }), e.text))
-    : [h("li", { text: "Nothing yet. Upload a save to start." })]));
 }
 
 function renderHistory() {
@@ -185,44 +140,90 @@ function renderHistory() {
       `${r.links_alive} links alive, ${r.links_dead} dead${r.reason ? ` · "${r.reason}"` : ""}` })));
 }
 
-// ------------------------------------------------------------------ cell menu
-function openMenu(ev, link, p) {
-  ev.stopPropagation();
-  const m = link.members[p];
-  const items = [h("div", { class: "label", text: `${VIEW.players[p].name} · ${link.route}` })];
-  const act = (label, body) => items.push(h("button", { text: label, onclick: async () => {
-    closeMenu();
-    try { await post("/api/action", { player: p, ...body }); await refresh(true); } catch (e) { toast(e.message, true); }
-  } }));
-  if (m && m.mon) {
-    if (m.mon.dead) act("✓ Mark alive (undo death)", { type: "alive", pid: m.mon.pid });
-    else act("✝ Mark dead", { type: "dead", pid: m.mon.pid });
-    for (const c of m.candidates || []) if (c.pid !== m.mon.pid)
-      act(`↺ Count ${c.nickname || c.name} (${c.where}) as this route's catch`, { type: "pick", pid: c.pid, route: link.route });
-  } else if (m && m.missed) {
-    act("↩ Undo 'missed'", { type: "unmissed", route: link.route });
-  } else {
-    act("✖ Mark encounter missed / fled / fainted", { type: "missed", route: link.route });
-  }
-  const menu = $("#menu");
-  menu.replaceChildren(...items);
-  menu.hidden = false;
-  const x = Math.min(ev.clientX, window.innerWidth - 260), y = Math.min(ev.clientY, window.innerHeight - 40 * items.length);
-  menu.style.left = `${x}px`; menu.style.top = `${y}px`;
-}
-function closeMenu() { $("#menu").hidden = true; }
-document.addEventListener("click", closeMenu);
-
 // ------------------------------------------------------------------ modals
-function modal(title, body, actions) {
+function modal(title, body, actions = [["Close", "ghost", () => false]], wide = false) {
   return new Promise((resolve) => {
     const close = (v) => { bg.remove(); resolve(v); };
-    const bg = h("div", { class: "modal-bg" },
-      h("div", { class: "modal" }, h("h2", { text: title }), body,
+    const bg = h("div", { class: "modal-bg", onclick: (e) => { if (e.target === bg) close(false); } },
+      h("div", { class: "modal" + (wide ? " wide" : "") }, h("h2", { text: title }), body,
         h("div", { class: "row" }, actions.map(([label, cls, val]) => h("button", { class: `btn ${cls}`, text: label, onclick: () => close(val()) })))));
     $("#modal-root").append(bg);
-    const first = bg.querySelector("input"); if (first) first.focus();
+    const first = bg.querySelector("input[type=text], input[type=password]"); if (first) first.focus();
   });
+}
+const closeModals = () => $("#modal-root").replaceChildren();
+
+async function doAction(p, body, reopenRoute) {
+  try {
+    await post("/api/action", { player: p, ...body });
+    await refresh(true);
+    if (reopenRoute) { closeModals(); openLink(reopenRoute); }
+  } catch (e) { toast(e.message, true); }
+}
+
+// Everything linked to one route, side by side for all players.
+function openLink(route) {
+  const L = linkOf(route);
+  if (!L) return;
+  const cols = VIEW.players.map((p, i) => {
+    const m = L.members[i];
+    if (m && m.mon) {
+      const mon = m.mon;
+      const state = mon.gone ? "Released" : mon.dead ? "Dead" : "Alive";
+      return h("div", { class: "lcol" + (mon.dead ? " dead" : "") },
+        h("div", { class: "lplayer", text: p.name }),
+        sprite(mon.species, "sprite lg"),
+        h("div", { class: "nm", text: monLabel(mon) }),
+        h("div", { class: "pmeta", text: [mon.nickname && mon.nickname !== mon.name ? mon.name : null, mon.level ? `Lv ${mon.level}` : null, mon.where].filter(Boolean).join(" · ") }),
+        h("span", { class: `status ${mon.dead ? "dead" : "alive"}`, text: state }),
+        (m.candidates || []).filter((c) => c.pid !== mon.pid).map((c) =>
+          h("button", { class: "btn small ghost", text: `Count ${monLabel(c)} instead`, onclick: () => doAction(i, { type: "pick", pid: c.pid, route }, route) })));
+    }
+    return h("div", { class: "lcol empty" },
+      h("div", { class: "lplayer", text: p.name }),
+      h("div", { class: "pmeta", text: m && m.missed ? "✖ Missed / fled" : p.save ? "No catch here yet" : "No save uploaded" }),
+      m && m.missed ? h("button", { class: "btn small", text: "Undo missed", onclick: () => doAction(i, { type: "unmissed", route }, route) })
+        : p.save ? h("button", { class: "btn small ghost", text: "Mark missed", onclick: () => doAction(i, { type: "missed", route }, route) }) : null);
+  });
+  modal(`${route} · ${STATUS_LABEL[L.status] || L.status}`, h("div", { class: "lcols" }, cols));
+}
+
+function openBoxes() {
+  let current = 0;
+  const body = h("div", {});
+  const draw = () => {
+    const p = VIEW.players[current];
+    const tabs = h("div", { class: "tabs" }, VIEW.players.map((pl, i) =>
+      h("button", { class: "btn small" + (i === current ? " primary" : " ghost"), text: pl.name, onclick: () => { current = i; draw(); } })));
+    const boxes = !p.save ? [h("div", { class: "empty-note", text: "No save uploaded yet." })]
+      : p.boxes.map((b) => h("div", { class: "box" },
+        h("div", { class: "box-head" }, h("b", { text: b.name }), b.grave ? h("span", { class: "tag bad", text: "death box" }) : null),
+        b.mons.length ? h("div", { class: "box-grid" }, b.mons.map((m) => monTile(m))) : h("div", { class: "empty-note", text: "Empty" })));
+    body.replaceChildren(tabs, ...boxes);
+  };
+  draw();
+  modal("PC boxes", body, undefined, true);
+}
+
+function openGraveyard() {
+  const cols = VIEW.players.map((p) => h("div", { class: "gcol" },
+    h("div", { class: "lplayer", text: p.name }),
+    h("div", { class: "pmeta", text: p.save ? `Death box: ${p.grave_box}` : "No save uploaded" }),
+    p.dead.length ? h("div", { class: "box-grid" }, p.dead.map((m) => monTile(m))) : h("div", { class: "empty-note", text: "No deaths." })));
+  modal("Graveyard", h("div", { class: "gcols" }, cols), undefined, true);
+}
+
+// Encounters still available: route names and in-game trades only (no spoilers).
+function openEncounters() {
+  const who = (need) => need.length === VIEW.players.filter((p) => p.save).length
+    ? "open for everyone" : `still open for ${need.map((p) => VIEW.players[p].name).join(", ")}`;
+  const row = (r) => h("div", { class: "enc" }, h("b", { text: r.route }), h("span", { class: "pmeta", text: who(r.need) }));
+  const body = h("div", { class: "encs" },
+    h("div", { class: "enc-title", text: `Routes (${VIEW.left.length})` }),
+    VIEW.left.length ? VIEW.left.map(row) : h("div", { class: "empty-note", text: "Every reachable route is used. Get another badge to open more." }),
+    h("div", { class: "enc-title", text: `In-game trades (${VIEW.trades_left.length})` }),
+    VIEW.trades_left.length ? VIEW.trades_left.map(row) : h("div", { class: "empty-note", text: "All trades done." }));
+  modal("Possible encounters", body);
 }
 
 let PW_PROMPT = null;  // one shared prompt, however many requests hit 401 at once
@@ -241,33 +242,24 @@ function askPassword() {
 
 async function openSettings() {
   const st = VIEW.settings;
-  const names = st.players.map((n) => h("input", { type: "text", value: n, maxlength: 24 }));
+  const nameList = h("div", { class: "field" }, h("label", { text: "Players (2–8)" }),
+    st.players.map((n) => h("input", { type: "text", value: n, maxlength: 24 })));
   const grave = h("input", { type: "text", value: st.graveyard, maxlength: 20 });
-  const caps = h("input", { type: "text", value: st.caps.join(", ") });
-  const box = (k, label) => { const c = h("input", { type: "checkbox" }); c.checked = !!st[k]; return [c, h("label", { class: "check" }, c, label)]; };
-  const [tc, tcL] = box("type_clause", "Type clause: warn when two Pokémon in a party share a primary type");
-  const [dc, dcL] = box("dupes_clause", "Dupes clause: flag catches whose evolution family you already have");
-  const [sh, shL] = box("show_tables", "Show each route's possible encounters on the board (spoilers!)");
-  const nameList = h("div", { class: "field" }, h("label", { text: "Players (2–8). Changing the count clears the removed players' saves." }), names);
   const addBtn = h("button", { class: "btn small", text: "+ Add player", onclick: () => {
-    if (nameList.querySelectorAll("input").length < 8) nameList.append(h("input", { type: "text", value: `Player ${nameList.querySelectorAll("input").length + 1}`, maxlength: 24 })); } });
+    const n = nameList.querySelectorAll("input").length;
+    if (n < 8) nameList.append(h("input", { type: "text", value: `Player ${n + 1}`, maxlength: 24 })); } });
   const delBtn = h("button", { class: "btn small", text: "− Remove last", onclick: () => {
     const all = nameList.querySelectorAll("input"); if (all.length > 2) all[all.length - 1].remove(); } });
   const ok = await modal("Settings", h("div", {},
     nameList, h("div", { class: "row", style: "justify-content:flex-start;margin:6px 0 12px" }, addBtn, delBtn),
-    h("div", { class: "field" }, h("label", { text: "Graveyard box name" }), grave,
-      h("div", { class: "hint", text: "Any Pokémon in a box with this name counts as dead." })),
-    h("div", { class: "field" }, h("label", { text: "Level caps by number of badges (0, 1, 2, …)" }), caps,
-      h("div", { class: "hint", text: "Default is Boundless Black 2 Normal mode. Adjust for Easy/Challenge." })),
-    h("div", { class: "field" }, tcL, dcL, shL)),
+    h("div", { class: "field" }, h("label", { text: "Death box name" }), grave,
+      h("div", { class: "hint", text: "Pokémon in a box with this name are dead. A player without a box of that name uses their LAST PC box as their death box." }))),
     [["Cancel", "ghost", () => false], ["Save", "primary", () => true]]);
   if (!ok) return;
   try {
     await post("/api/settings", {
       players: [...nameList.querySelectorAll("input")].map((i) => i.value.trim()),
-      graveyard: grave.value.trim() || "GRAVE",
-      caps: caps.value.split(/[ ,]+/).filter(Boolean).map(Number).filter((n) => n > 0),
-      type_clause: tc.checked, dupes_clause: dc.checked, show_tables: sh.checked,
+      graveyard: grave.value.trim(),
     });
     await refresh(true);
     toast("Settings saved.");
@@ -277,12 +269,30 @@ async function openSettings() {
 async function newRun() {
   const reason = h("input", { type: "text", placeholder: "e.g. wiped to Burgh", maxlength: 200 });
   const ok = await modal(`End run #${VIEW.run} and start a new one?`, h("div", { class: "field" },
-    h("label", { text: "This clears everyone's saves, links and deaths. The run is kept in Past runs." }), reason),
+    h("label", { text: "This clears everyone's saves, links and deaths. The run is kept under Past runs." }), reason),
     [["Cancel", "ghost", () => false], ["Start new run", "danger", () => true]]);
   if (!ok) return;
   try { await post("/api/newrun", { reason: reason.value.trim() }); await refresh(true); toast(`Run #${VIEW.run} started. Good luck!`); }
   catch (e) { toast(e.message, true); }
 }
+
+// ------------------------------------------------------------------ board cell menu (empty cells)
+function openMenu(ev, link, p) {
+  ev.stopPropagation();
+  const m = link.members[p];
+  if (!VIEW.players[p].save) return toast("Upload a save for this player first.");
+  const items = [h("div", { class: "label", text: `${VIEW.players[p].name} · ${link.route}` })];
+  const act = (label, body) => items.push(h("button", { text: label, onclick: () => { closeMenu(); doAction(p, body); } }));
+  if (m && m.missed) act("↩ Undo 'missed'", { type: "unmissed", route: link.route });
+  else act("✖ Mark encounter missed / fled / fainted", { type: "missed", route: link.route });
+  const menu = $("#menu");
+  menu.replaceChildren(...items);
+  menu.hidden = false;
+  menu.style.left = `${Math.min(ev.clientX, window.innerWidth - 260)}px`;
+  menu.style.top = `${Math.min(ev.clientY, window.innerHeight - 90)}px`;
+}
+function closeMenu() { $("#menu").hidden = true; }
+document.addEventListener("click", closeMenu);
 
 // ------------------------------------------------------------------ upload / refresh
 async function upload(p, file) {
@@ -296,23 +306,10 @@ async function upload(p, file) {
   } catch (e) { toast(`Upload failed: ${e.message}`, true); }
 }
 
-function notifyNewEvents() {
-  const evs = VIEW.events || [];
-  const maxRev = evs.reduce((m, e) => Math.max(m, e.rev || 0), 0);
-  if (SEEN_EVENT_REV === null) { SEEN_EVENT_REV = maxRev; return; }
-  for (const e of evs) if ((e.rev || 0) > SEEN_EVENT_REV && (e.level === "death" || e.level === "badge")) {
-    toast(e.text, e.level === "death");
-    if (e.level === "death" && "Notification" in window && Notification.permission === "granted")
-      new Notification("Soul Link", { body: e.text, icon: "/icon.png" });
-  }
-  SEEN_EVENT_REV = Math.max(SEEN_EVENT_REV, maxRev);
-}
-
 async function refresh(force = false) {
   const data = await api(`/api/state${force || REV === null ? "" : `?since=${REV}`}`);
   if (data.unchanged) return;
   VIEW = data; REV = data.rev;
-  notifyNewEvents();
   render();
 }
 
@@ -320,15 +317,12 @@ async function start() {
   GD = await api("/api/gamedata");
   $("#romcrc").textContent = `ROM ${GD.rom_crc}`;
   await refresh(true);
-  setInterval(() => refresh().catch(() => {}), 4000);
+  setInterval(() => refresh().catch(() => {}), 5000);
 }
 
+$("#btn-boxes").addEventListener("click", openBoxes);
+$("#btn-grave").addEventListener("click", openGraveyard);
+$("#btn-encounters").addEventListener("click", openEncounters);
 $("#btn-settings").addEventListener("click", openSettings);
 $("#btn-newrun").addEventListener("click", newRun);
-$("#show-all").addEventListener("change", () => VIEW && renderBoard());
-$("#btn-notify").addEventListener("click", async () => {
-  if (!("Notification" in window)) return toast("This browser doesn't support notifications.", true);
-  const p = await Notification.requestPermission();
-  toast(p === "granted" ? "You'll get a notification when a linked Pokémon dies." : "Notifications are blocked in this browser.");
-});
 start().catch((e) => toast(`Can't reach the tracker: ${e.message}`, true));
