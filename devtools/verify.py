@@ -121,7 +121,8 @@ def main(base_p, out_p, code):
                 bad_other += 1
         if s.abilities:
             check(bad_abil == 0, f"abilities valid, empty slots kept ({bad_abil} bad)")
-            kept_names = sorted({rb.sname(i) for i in keep if i < len(rb.species_names())} - {""})
+            owner = rb.form_owner()
+            kept_names = sorted({rb.sname(i if i < len(rb.species_names()) else owner.get(i, i)) for i in keep})
             check(bad_keep == 0 and len(keep) > 5,
                   f"{len(keep)} signature-ability entries kept theirs ({bad_keep} bad): {', '.join(kept_names)}")
         if s.tm_compat:

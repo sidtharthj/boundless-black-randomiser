@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields
 from . import gen5text, lz
 from .rom import Rom, RomError
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 GAMECODE = "IMWE"  # Boundless Black 2
 
 # ---------------- data locations (BW2 layout, verified on BB2 v1.0.8) --------
@@ -116,6 +116,13 @@ BANNED_ABILITY_NAMES = [
     "Embody Aspect", "Power of Alchemy", "Receiver",
 ]
 
+# Pokemon that keep their OWN abilities because the signature ability is what
+# makes them work. Only their entries (species or forms) that actually carry a
+# signature ability are kept; e.g. a Greninja entry with a normal ability is
+# still randomized, only the Battle Bond ones keep it.
+KEEP_ABILITY_SPECIES = ["Shedinja", "Aegislash", "Wishiwashi", "Minior",
+                        "Cherrim", "Greninja", "Zygarde"]
+
 CLASS_REGULAR, CLASS_LEGENDARY, CLASS_MYTHICAL = 0, 1, 2
 CLASS_NAMES = {CLASS_REGULAR: "regular", CLASS_LEGENDARY: "Legendary", CLASS_MYTHICAL: "Mythical"}
 POWER_OFF, POWER_STRICT, POWER_LENIENT = 0, 1, 2
@@ -175,9 +182,9 @@ class Settings:
 
     def to_code(self, rom_crc=None) -> str:
         # The prefix is bumped whenever the code format or output changes
-        # (BB2R5 = v1.4). Older app versions reject it instead of silently
+        # (BB2R6 = v1.4.1). Older app versions reject it instead of silently
         # building a different game.
-        code = f"BB2R5-{self.seed}-{self.flags():02X}"
+        code = f"BB2R6-{self.seed}-{self.flags():02X}"
         if rom_crc is not None:
             code += f"-{rom_crc:08X}"
         return code
@@ -186,7 +193,7 @@ class Settings:
     def from_code(cls, code: str):
         """Parse a share code (BB2R1/R2 from older versions are read with today's
         fixes applied). Returns (Settings, rom_crc_or_None)."""
-        m = re.fullmatch(r"\s*BB2R([1-5])-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
+        m = re.fullmatch(r"\s*BB2R([1-6])-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
         if not m:
             raise ValueError("That doesn't look like a BB2 randomizer share code.")
         s = cls(seed=int(m.group(2)))
@@ -399,18 +406,37 @@ class Randomizer:
         banned = {i for i, n in enumerate(names) if _norm(n) in banned_norm}
         return sorted(pool - banned)
 
+    def form_owner(self):
+        """Personal entry index of each alternate form -> its base species
+        (personal +0x1C = first form entry, +0x20 = form count)."""
+        if getattr(self, "_form_owner", None) is None:
+            pers = self.rom.narc(PATH_PERSONAL)
+            buf = self.rom.buf
+            self._form_owner = {}
+            for sp in self.valid_species():
+                s, _ = pers.abs_range(sp)
+                first, cnt = struct.unpack_from("<H", buf, s + 0x1C)[0], buf[s + 0x20]
+                if first and cnt > 1:
+                    for k in range(cnt - 1):
+                        self._form_owner.setdefault(first + k, sp)
+        return self._form_owner
+
     def signature_ability_entries(self):
-        """Personal entries (species and forms) whose own abilities include a
-        banned signature/form-change ability, e.g. Aegislash (Stance Change),
-        Darmanitan (Zen Mode), Shedinja (Wonder Guard). They keep their
-        abilities, since they're useless (or can't change form) without them."""
+        """Personal entries that keep their own abilities: entries of a species in
+        KEEP_ABILITY_SPECIES (or one of its forms) that carry a signature ability,
+        e.g. Aegislash's Stance Change, Shedinja's Wonder Guard, Battle Bond Greninja."""
         pers = self.rom.narc(PATH_PERSONAL)
         buf = self.rom.buf
         names = self.ability_names()
         banned_norm = {_norm(b) for b in BANNED_ABILITY_NAMES}
         banned = {i for i, n in enumerate(names) if _norm(n) in banned_norm}
+        keep_norm = {_norm(n) for n in KEEP_ABILITY_SPECIES}
+        owner, valid = self.form_owner(), set(self.valid_species())
         keep = set()
         for i in range(1, pers.count()):
+            base = i if i in valid else owner.get(i)
+            if base is None or _norm(self.sname(base)) not in keep_norm:
+                continue
             s, _ = pers.abs_range(i)
             if any(buf[s + o] in banned for o in OFF_ABILITIES if buf[s + o]):
                 keep.add(i)
