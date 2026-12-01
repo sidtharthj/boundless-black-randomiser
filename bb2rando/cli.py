@@ -24,6 +24,8 @@ def main(argv=None):
         ap.add_argument(f"--no-{name}", action="store_true")
     ap.add_argument("--any-starters", action="store_true",
                     help="starters can be any Pokemon (default: unevolved ones that evolve)")
+    ap.add_argument("--rival-starter", action="store_true",
+                    help="rival keeps & evolves a starter (lines of your random starters)")
     ap.add_argument("--power", choices=["off", "strict", "lenient"], default="off",
                     help="power scaling: strict = same base stat total, lenient = +/-10; "
                          "Legendary/Mythical only roll into their own class")
@@ -39,7 +41,8 @@ def main(argv=None):
                      starters_any=a.any_starters, trainers=not a.no_trainers,
                      abilities=not a.no_abilities, tm_moves=not a.no_tm_moves,
                      tm_compat=not a.no_tm_compat,
-                     power={"off": 0, "strict": 1, "lenient": 2}[a.power])
+                     power={"off": 0, "strict": 1, "lenient": 2}[a.power],
+                     rival_starter=a.rival_starter)
     res = randomize_file(a.input, a.output, s, a.log, progress=lambda m: print(m, flush=True))
     print(f"Done: {a.output}")
     print(f"Share code:         {res['code']}")

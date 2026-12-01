@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields
 from . import gen5text, lz
 from .rom import Rom, RomError
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 GAMECODE = "IMWE"  # Boundless Black 2
 
 # ---------------- data locations (BW2 layout, verified on BB2 v1.0.8) --------
@@ -83,6 +83,17 @@ MYTHICAL_NAMES = [
     "Arceus", "Victini", "Keldeo", "Meloetta", "Genesect", "Diancie", "Hoopa", "Volcanion",
     "Magearna", "Marshadow", "Zeraora", "Meltan", "Melmetal", "Zarude", "Pecharunt",
 ]
+# Abilities never handed out by the randomizer: Wonder Guard (makes a random
+# Pokemon nearly unbeatable) and species-locked form-change abilities that
+# misbehave or crash on other Pokemon.
+BANNED_ABILITY_NAMES = [
+    "Wonder Guard", "Multitype", "Stance Change", "Schooling", "Disguise",
+    "Battle Bond", "Power Construct", "Shields Down", "RKS System", "Zen Mode",
+    "Forecast", "Flower Gift", "Gulp Missile", "Ice Face", "Hunger Switch",
+    "Zero to Hero", "Commander", "Tera Shift", "Tera Shell", "Teraform Zero",
+    "Embody Aspect", "Power of Alchemy", "Receiver",
+]
+
 CLASS_REGULAR, CLASS_LEGENDARY, CLASS_MYTHICAL = 0, 1, 2
 CLASS_NAMES = {CLASS_REGULAR: "regular", CLASS_LEGENDARY: "Legendary", CLASS_MYTHICAL: "Mythical"}
 POWER_OFF, POWER_STRICT, POWER_LENIENT = 0, 1, 2
@@ -122,33 +133,37 @@ class Settings:
     tm_moves: bool = True
     tm_compat: bool = True
     power: int = POWER_OFF       # 0 off, 1 strict (same BST), 2 lenient (BST +/-10)
+    rival_starter: bool = False  # rival (and anyone with a Unova starter) uses your random starters' lines
 
     _FLAG_ORDER = ("wild", "starters", "starters_any", "trainers",
                    "abilities", "tm_moves", "tm_compat")
 
     def flags(self) -> int:
         bits = sum(1 << i for i, n in enumerate(self._FLAG_ORDER) if getattr(self, n))
-        return bits | (self.power << 7)
+        return bits | (self.power << 7) | (int(self.rival_starter) << 9)
 
     def to_code(self, rom_crc=None) -> str:
-        # "BB2R2" = v1.1 code format. Older app versions reject it instead of
-        # silently producing a different ROM.
-        code = f"BB2R2-{self.seed}-{self.flags():02X}"
+        # The prefix is bumped whenever the same settings would produce a
+        # different ROM (BB2R3 = v1.1.2+, after the ability-pool fix). Older
+        # app versions reject it instead of silently building a different game.
+        code = f"BB2R3-{self.seed}-{self.flags():02X}"
         if rom_crc is not None:
             code += f"-{rom_crc:08X}"
         return code
 
     @classmethod
     def from_code(cls, code: str):
-        """Parse a share code (BB2R1 from v1.0, or BB2R2). Returns (Settings, rom_crc_or_None)."""
-        m = re.fullmatch(r"\s*BB2R([12])-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
+        """Parse a share code (BB2R1/R2 from older versions are read with today's
+        fixes applied). Returns (Settings, rom_crc_or_None)."""
+        m = re.fullmatch(r"\s*BB2R([123])-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
         if not m:
             raise ValueError("That doesn't look like a BB2 randomizer share code.")
         s = cls(seed=int(m.group(2)))
         fl = int(m.group(3), 16)
         for i, n in enumerate(cls._FLAG_ORDER):
             setattr(s, n, bool(fl & (1 << i)))
-        s.power = (fl >> 7) & 3 if m.group(1) == "2" else POWER_OFF
+        s.power = (fl >> 7) & 3 if m.group(1) in ("2", "3") else POWER_OFF
+        s.rival_starter = bool(fl & (1 << 9)) if m.group(1) == "3" else False
         if s.power not in (POWER_OFF, POWER_STRICT, POWER_LENIENT):
             raise ValueError("Share code has an unknown power-scaling setting.")
         crc = int(m.group(4), 16) if m.group(4) else None
@@ -301,30 +316,64 @@ class Randomizer:
         return (learned[-4:] + [0, 0, 0, 0])[:4]
 
     def evolution_targets(self):
-        evo = self.rom.narc(PATH_EVOS)
-        targets = {}
-        for sp in range(1, evo.count()):
-            b = evo.read(sp)
-            targets[sp] = [struct.unpack_from("<HHH", b, k * 6)[2]
-                           for k in range(len(b) // 6)
-                           if struct.unpack_from("<H", b, k * 6)[0]]
-        return targets
+        if getattr(self, "_evo_targets", None) is None:
+            evo = self.rom.narc(PATH_EVOS)
+            self._evo_targets = {}
+            for sp in range(1, evo.count()):
+                b = evo.read(sp)
+                self._evo_targets[sp] = [struct.unpack_from("<HHH", b, k * 6)[2]
+                                         for k in range(len(b) // 6)
+                                         if struct.unpack_from("<H", b, k * 6)[0]]
+        return self._evo_targets
+
+    def evolution_chain(self, sp, rng=None):
+        """[sp, next stage, final stage...]. Branches (e.g. Eevee) are picked with
+        `rng` if given, else the first listed evolution."""
+        targets, valid = self.evolution_targets(), set(self.valid_species())
+        chain = [sp]
+        while True:
+            nxt = [t for t in targets.get(chain[-1], []) if t in valid and t not in chain]
+            if not nxt:
+                return chain
+            chain.append(nxt[0] if rng is None or len(nxt) == 1 else rng.choice(nxt))
 
     # ---- passes ----
-    def randomize_abilities(self):
-        rng = self.rng("abilities")
+    def ability_names(self):
+        return self._find_bank(lambda n: len(n) > 150 and "Overgrow" in n
+                               and "Blaze" in n and "Torrent" in n)
+
+    def ability_pool(self):
+        """Abilities that real Pokemon in this ROM actually have (so they're
+        implemented), minus the banned list. Must be called before abilities
+        are randomized."""
         pers = self.rom.narc(PATH_PERSONAL)
         buf = self.rom.buf
         pool = set()
-        for i in range(1, pers.count()):
-            s, _ = pers.abs_range(i)
+        for sp in self.valid_species():
+            s, _ = pers.abs_range(sp)
             pool.update(buf[s + o] for o in OFF_ABILITIES if buf[s + o])
-        pool = sorted(pool)
+        names = self.ability_names()
+        banned_norm = {_norm(b) for b in BANNED_ABILITY_NAMES}
+        banned = {i for i, n in enumerate(names) if _norm(n) in banned_norm}
+        return sorted(pool - banned)
+
+    def randomize_abilities(self):
+        """Random ability in every slot that had one (empty slots stay empty)."""
+        rng = self.rng("abilities")
+        pers = self.rom.narc(PATH_PERSONAL)
+        buf = self.rom.buf
+        pool = self.ability_pool()
         for i in range(1, pers.count()):
             s, _ = pers.abs_range(i)
             for o in OFF_ABILITIES:
                 if buf[s + o]:  # keep empty slots empty
                     buf[s + o] = rng.choice(pool)
+            # An empty 2nd slot means "same as slot 1". Fill it explicitly, the
+            # way the hack does for its newer Pokemon, so no Pokemon can ever end
+            # up with a blank ability.
+            a1, a2 = OFF_ABILITIES[0], OFF_ABILITIES[1]
+            if buf[s + a1] and not buf[s + a2]:
+                buf[s + a2] = buf[s + a1]
 
     def randomize_tm_compat(self):
         """Shuffle which TMs each Pokemon can learn, keeping how many it learns.
@@ -444,6 +493,7 @@ class Randomizer:
         pool = [sp for sp in pool if self._sprite_base(sp, pg) is not None]
         buf = self.rom.buf
         offsets = self._starter_offsets()
+        self.summary["orig_starters"] = [struct.unpack_from("<H", buf, offs[0])[0] for offs in offsets]
         if self.s.power == POWER_OFF:
             new = rng.sample(pool, 3)
         else:  # each ball gets something as strong as the starter it replaces
@@ -495,9 +545,59 @@ class Randomizer:
                     struct.pack_into("<4H", buf, mo, *self.moveset_at_level(sp, level))
                 off += entry
 
+    def rival_carries_starter(self):
+        """Every trainer Pokemon that was originally from one of the three Unova
+        starter lines becomes the matching random starter's line, at the same
+        evolution stage. The rival battles exist in 3 versions (one per player
+        choice), so the rival always has one of the starters you didn't pick and
+        evolves it on the original schedule. Runs last; other passes are unaffected."""
+        if "starters" not in self.summary:
+            return
+        rng = self.rng("rival_starter")
+        stage_of = {}  # original species -> (starter slot, stage)
+        new_chains = []
+        for slot, (orig, new) in enumerate(zip(self.summary["orig_starters"], self.summary["starters"])):
+            for stage, sp in enumerate(self.evolution_chain(orig)):
+                stage_of[sp] = (slot, stage)
+            new_chains.append(self.evolution_chain(new, rng))
+        self.summary["rival_chains"] = new_chains
+        tdata = self.rom.narc(PATH_TRAINERS)
+        tpoke = self.rom.narc(PATH_TRPARTY)
+        orig_party = self._orig_trparty
+        buf = self.rom.buf
+        changed = 0
+        for i in range(1, tdata.count()):
+            td = tdata.read(i)
+            if len(td) < 4:
+                continue
+            flags, num = td[0], td[3]
+            has_items, has_moves = bool(flags & 0x02), bool(flags & 0x01)
+            entry = 8 + (2 if has_items else 0) + (8 if has_moves else 0)
+            base, pend = tpoke.abs_range(i)
+            ob = orig_party[i]
+            for k in range(num):
+                off = base + k * entry
+                if off + entry > pend or k * entry + 8 > len(ob):
+                    break
+                orig = struct.unpack_from("<H", ob, k * entry + 4)[0] & 0x7FF
+                if orig not in stage_of:
+                    continue
+                slot, stage = stage_of[orig]
+                chain = new_chains[slot]
+                sp = chain[min(stage, len(chain) - 1)]
+                struct.pack_into("<HH", buf, off + 4, sp, 0)
+                if has_moves:
+                    level = struct.unpack_from("<H", buf, off + 2)[0]
+                    mo = off + 8 + (2 if has_items else 0)
+                    struct.pack_into("<4H", buf, mo, *self.moveset_at_level(sp, level))
+                changed += 1
+        self.summary["rival_changed"] = changed
+
     # ---- driver ----
     def run(self, progress=lambda msg: None):
         s = self.s
+        if s.rival_starter:  # remember original teams before trainers are randomized
+            self._orig_trparty = self.rom.narc(PATH_TRPARTY).files()
         steps = [
             (s.abilities, "Randomizing abilities", self.randomize_abilities),
             (s.tm_compat, "Randomizing TM compatibility", self.randomize_tm_compat),
@@ -505,6 +605,8 @@ class Randomizer:
             (s.wild, "Randomizing wild encounters", self.randomize_wild),
             (s.starters, "Randomizing starters", self.randomize_starters),
             (s.trainers, "Randomizing trainers", self.randomize_trainers),
+            (s.rival_starter and s.starters, "Giving the rival your starters' lines",
+             self.rival_carries_starter),
         ]
         for enabled, msg, fn in steps:
             if enabled:
@@ -524,6 +626,12 @@ class Randomizer:
             L.append("== Starters ==")
             for slot, sp in zip(STARTER_SLOTS, self.summary["starters"]):
                 L.append(f"  {slot}: {self.sname(sp)}")
+            L.append("")
+        if "rival_chains" in self.summary:
+            L.append("== Rival carries starter (trainers that had a Unova starter use these lines) ==")
+            for slot, chain in zip(STARTER_SLOTS, self.summary["rival_chains"]):
+                L.append(f"  {slot} line: " + " -> ".join(self.sname(x) for x in chain))
+            L.append(f"  ({self.summary.get('rival_changed', 0)} trainer Pokemon updated)")
             L.append("")
         if self.s.tm_moves:
             md = self.rom.narc(PATH_MOVEDATA)

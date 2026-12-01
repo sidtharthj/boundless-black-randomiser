@@ -53,7 +53,7 @@ randomized game.
 
 - **Seed:** the number that drives all the randomness. The same seed with the same
   options and the same base ROM always makes the exact same game.
-- **Share code** (e.g. `BB2R2-123456789-7B-52C01A46`): your seed, the options you ticked
+- **Share code** (e.g. `BB2R3-123456789-27B-52C01A46`): your seed, the options you ticked
   and your base ROM's fingerprint, packed into one line. Pasting someone's code copies
   their exact setup. In the app, the **"What does this mean?"** button explains this too.
 
@@ -81,8 +81,8 @@ You don't have to send a 512 MB file around:
    playing the identical game.
    - If the app warns **"Different base ROM"**, someone has a different Boundless Black 2
      file (wrong version, or a bad patch). Everyone must use the same patched v1.0.8 ROM.
-   - Everyone should use the **same version of this app**. Codes starting with `BB2R2`
-     need v1.1 or newer, and older versions refuse them rather than making a different game.
+   - Everyone should use the **same version of this app**. Codes starting with `BB2R3`
+     need v1.2 or newer, and older versions refuse them rather than making a different game.
 
 Classic Soul Link rules: each route's first encounter is linked across all players. If one
 linked Pokémon faints, its partners are gone too. Wild encounters use the same table in
@@ -95,7 +95,8 @@ every season, so a route never changes under you mid-run.
 | **Wild encounters** | Every grass / cave / doubles / shaking / surf / fishing table gets random Pokémon from all 1,025 real species. Levels and encounter rates stay the same. |
 | **Starters** | Three different random starters. By default they're unevolved Pokémon that can evolve, for a proper starter feel. Tick *"Starters can be ANY Pokémon"* for chaos. The pick screen shows the real sprite. |
 | **Trainers** | Every trainer, gym leader and rival Pokémon becomes random, at the same levels with the same held items. They use their new Pokémon's own level-up moves, not leftovers from the old one. |
-| **Abilities** | Every Pokémon gets random abilities (a Pokémon with one ability still has one). |
+| **Rival keeps & evolves his starter** *(on by default)* | Your rival Hugh always has one of the two random starters **you didn't pick**, and evolves it exactly when his original would have (e.g. Popplio → Brionne → Primarina). This also applies to anyone else in this hack who used a Unova starter (Bianca, Cheren, Nate/Rosa). The rest of his team stays random. Works with or without power scaling. If a starter has fewer evolutions, he keeps its final form. Needs **Starters** turned on. |
+| **Abilities** | Every Pokémon gets random abilities (a Pokémon with one ability still has one). Only abilities this hack actually implements are used. **Wonder Guard** and species-locked form abilities (Zen Mode, Multitype, Stance Change, Disguise…) are never handed out. |
 | **TM moves** | Each of the 95 TMs teaches a random move (no duplicates, never Struggle or an HM move). The disc colour matches the new move's type. **HMs are never changed.** |
 | **TM compatibility** | Shuffles which Pokémon can learn which TM. Each Pokémon still learns about as many TMs as before. **HM compatibility is untouched**, so you can always Surf, Cut, etc. |
 | **Power scaling** *(Off / Strict / Lenient)* | Applies to wild encounters, trainers and starters. **Strict:** each replacement has the *exact same* base stat total (BST) as the Pokémon it replaces. **Lenient:** BST within ±10. **Legendaries only become Legendaries, and Mythicals only become Mythicals**; regular Pokémon never turn into either. A Pokémon is never replaced by itself. If nothing else has a close enough BST (e.g. Arceus's 720), the closest available totals are used. |
@@ -133,15 +134,17 @@ every season, so a route never changes under you mid-run.
 ### Command line
 
 ```
-python -m bb2rando.cli "Boundless Black 2.nds" "randomized.nds" --code BB2R2-123456789-7B
-python -m bb2rando.cli in.nds out.nds --seed 42 --power strict --no-abilities --log spoiler.txt
+python -m bb2rando.cli "Boundless Black 2.nds" "randomized.nds" --code BB2R3-123456789-27B
+python -m bb2rando.cli in.nds out.nds --seed 42 --power strict --rival-starter --log spoiler.txt
 BB2-Randomizer.exe --cli in.nds out.nds --code ...     # the exe works headless too
 ```
 
-**Share code format:** `BB2R2-<seed>-<flags hex>[-<base ROM CRC32>]`. The flag bits are:
-wild=1, starters=2, any-starters=4, trainers=8, abilities=16, tm_moves=32, tm_compat=64,
-and bits 7–8 hold power scaling (0 off, 1 strict, 2 lenient). v1.0 `BB2R1` codes are still
-accepted and produce the same ROM as v1.0.
+**Share code format:** `BB2R3-<seed>-<flags hex>[-<base ROM CRC32>]`. The flag bits are:
+wild=1, starters=2, any-starters=4, trainers=8, abilities=16, tm_moves=32, tm_compat=64.
+Bits 7–8 hold power scaling (0 off, 1 strict, 2 lenient) and bit 9 is rival-keeps-starter.
+The prefix is bumped whenever the same settings would produce a different ROM, so an
+older app refuses a newer code. Older `BB2R1`/`BB2R2` codes are still accepted, but they
+build with today's fixes applied.
 Each feature uses its own RNG seeded with `"<seed>:<feature>"`. That means the output is
 byte-identical for the same base ROM and code, and toggling one feature doesn't change
 the others.

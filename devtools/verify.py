@@ -78,7 +78,10 @@ def main(base_p, out_p, code):
     pb, po = base.narc(PATH_PERSONAL), out.narc(PATH_PERSONAL)
     if s.abilities or s.tm_compat:
         print("[personal data]")
-        pool = {B[pb.abs_range(i)[0] + o] for i in range(1, pb.count()) for o in OFF_ABILITIES} - {0}
+        pool = set(rb.ability_pool())
+        names = rb.ability_names()
+        check(not any(names[x].strip() in ("Wonder Guard", "Power of Alchemy", "Multitype", "Zen Mode")
+                      for x in pool), "banned/unimplemented abilities excluded from the pool")
         bad_other = bad_abil = bad_tm = 0
         tm_mask = (1 << TM_COUNT) - 1
         for i in range(1, pb.count()):
@@ -86,8 +89,12 @@ def main(base_p, out_p, code):
             so, eo = po.abs_range(i)
             a, b = bytearray(B[sb:eb]), bytearray(O[so:eo])
             for o in OFF_ABILITIES:
-                if (a[o] == 0) != (b[o] == 0) or (b[o] and b[o] not in pool):
+                filled_slot2 = (o == OFF_ABILITIES[1] and a[o] == 0 and b[o] == b[OFF_ABILITIES[0]] != 0)
+                if ((a[o] == 0) != (b[o] == 0) and not filled_slot2) or (b[o] and b[o] not in pool):
                     bad_abil += 1
+            if a[OFF_ABILITIES[0]] and not b[OFF_ABILITIES[1]]:
+                bad_abil += 1  # slot 2 must never be left blank
+            for o in OFF_ABILITIES:
                 a[o] = b[o] = 0
             ta = int.from_bytes(a[OFF_TM_COMPAT:OFF_TM_COMPAT + 13], "little")
             tb = int.from_bytes(b[OFF_TM_COMPAT:OFF_TM_COMPAT + 13], "little")
@@ -173,6 +180,10 @@ def main(base_p, out_p, code):
         print("[trainers]")
         tdb, tpb, tpo = base.narc(PATH_TRAINERS), base.narc(PATH_TRPARTY), out.narc(PATH_TRPARTY)
         bad = other = moves = total = pbad = 0
+        starter_lines = set()
+        if s.rival_starter and s.starters:  # those follow your starters instead (checked below)
+            for g in rb._starter_offsets():
+                starter_lines.update(rb.evolution_chain(struct.unpack_from("<H", B, g[0])[0]))
         for i in range(1, tdb.count()):
             td = tdb.read(i)
             if len(td) < 4:
@@ -190,8 +201,8 @@ def main(base_p, out_p, code):
                 sp = struct.unpack_from("<H", O, so + x + 4)[0]
                 if sp not in valid:
                     bad += 1
-                if s.power and not power_ok(rb, s, struct.unpack_from("<H", B, sb + x + 4)[0] & 0x7FF,
-                                            sp, valid_list):
+                o_sp = struct.unpack_from("<H", B, sb + x + 4)[0] & 0x7FF
+                if s.power and o_sp not in starter_lines and not power_ok(rb, s, o_sp, sp, valid_list):
                     pbad += 1
                 a, b = bytearray(B[sb + x:sb + x + entry]), bytearray(O[so + x:so + x + entry])
                 a[4:8] = b[4:8] = bytes(4)
@@ -208,6 +219,48 @@ def main(base_p, out_p, code):
         check(other == 0, f"levels/IVs/items/abilities kept ({other} bad)")
         if s.power:
             check(pbad == 0, f"power scaling: class kept + base stat total in range ({pbad} bad)")
+
+    if s.rival_starter and s.starters:
+        print("[rival carries starter]")
+        offs = rb._starter_offsets()
+        orig_st = [struct.unpack_from("<H", B, g[0])[0] for g in offs]
+        new_st = [struct.unpack_from("<H", O, g[0])[0] for g in offs]
+        stage_of = {sp: (k, stg) for k, o in enumerate(orig_st)
+                    for stg, sp in enumerate(rb.evolution_chain(o))}
+        targets = rb.evolution_targets()
+
+        def reach(start, d):  # species reachable in exactly d evolution steps
+            cur = {start}
+            for _ in range(d):
+                cur = {t for c in cur for t in targets.get(c, []) if t in valid}
+            return cur
+        tdb, tpb, tpo = base.narc(PATH_TRAINERS), base.narc(PATH_TRPARTY), out.narc(PATH_TRPARTY)
+        seen, bad, n = {}, 0, 0
+        for i in range(1, tdb.count()):
+            td = tdb.read(i)
+            if len(td) < 4:
+                continue
+            fl, num = td[0], td[3]
+            entry = 8 + (2 if fl & 2 else 0) + (8 if fl & 1 else 0)
+            sb, eb_ = tpb.abs_range(i)
+            so, _ = tpo.abs_range(i)
+            for k in range(num):
+                x = k * entry
+                if x + entry > eb_ - sb:
+                    break
+                o_sp = struct.unpack_from("<H", B, sb + x + 4)[0] & 0x7FF
+                if o_sp not in stage_of:
+                    continue
+                n += 1
+                slot, stg = stage_of[o_sp]
+                new = struct.unpack_from("<H", O, so + x + 4)[0]
+                depth = min(stg, len(rb.evolution_chain(new_st[slot])) - 1)
+                if new not in reach(new_st[slot], depth):
+                    bad += 1
+                seen.setdefault((slot, stg), set()).add(new)
+        check(n >= 40 and bad == 0, f"{n} starter-line trainer Pokemon follow your starters' lines ({bad} bad)")
+        check(all(len(v) == 1 for v in seen.values()), "same Pokemon at each stage in every battle")
+        print("        lines:", {f"ball{k} stage{stg}": ro.sname(next(iter(v))) for (k, stg), v in sorted(seen.items())})
 
     print()
     print("ALL CHECKS PASSED" if not fails else f"{len(fails)} CHECK(S) FAILED")
