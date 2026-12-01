@@ -60,7 +60,7 @@ const linkOf = (route) => VIEW.links.find((l) => l.route === route);
 // A clickable Pokemon tile (party, boxes, graveyard) that opens its link.
 function monTile(m, extraClass = "") {
   return h("button", { class: `tile ${extraClass}${m.dead ? " dead" : ""}`,
-    title: `${m.name} · caught on ${m.route}`, onclick: () => openLink(m.route) },
+    title: m.route ? `${m.name} · caught on ${m.route}` : m.name, onclick: () => openLink(m.route) },
     sprite(m.species),
     h("span", { class: "nm", text: monLabel(m) }),
     h("span", { class: "lv", text: m.level ? `Lv ${m.level}` : "" }));
@@ -70,8 +70,7 @@ function monTile(m, extraClass = "") {
 function render() {
   $("#run").textContent = `Run #${VIEW.run}`;
   $("#dead-count").textContent = VIEW.dead_count ? `(${VIEW.dead_count})` : "";
-  $("#left-count").textContent = `(${VIEW.left.length + VIEW.trades_left.length} left)`;
-  $("#progress").textContent = `Routes reachable with ${VIEW.badges} badge${VIEW.badges === 1 ? "" : "s"}`;
+  $("#progress").textContent = `Routes still needing an encounter · ${VIEW.badges} badge${VIEW.badges === 1 ? "" : "s"}`;
   renderPlayers();
   renderBoard();
   renderHistory();
@@ -125,7 +124,13 @@ function cellFor(link, p) {
 
 function renderBoard() {
   const head = h("tr", {}, h("th", { text: "Route" }), VIEW.players.map((p) => h("th", { text: p.name })), h("th", { text: "Link" }));
-  const rows = VIEW.links.map((L) => h("tr", { class: L.status },
+  const open = VIEW.links.filter((L) => L.status === "open" || L.status === "partial");
+  if (!open.length) {
+    $("#board").replaceChildren(h("tbody", {}, h("tr", {}, h("td", { class: "empty-note",
+      text: "Every reachable route has its encounters. Get another badge to open more." }))));
+    return;
+  }
+  const rows = open.map((L) => h("tr", { class: L.status },
     h("td", { text: L.route }),
     L.members.map((_, p) => h("td", {}, cellFor(L, p))),
     h("td", {}, h("span", { class: `status ${L.status}`, text: STATUS_LABEL[L.status] || L.status }))));
@@ -163,8 +168,8 @@ async function doAction(p, body, reopenRoute) {
 
 // Everything linked to one route, side by side for all players.
 function openLink(route) {
-  const L = linkOf(route);
-  if (!L) return;
+  const L = route ? linkOf(route) : null;
+  if (!L) return toast("This Pokémon isn't linked to a route (e.g. it came from an in-game trade).");
   const cols = VIEW.players.map((p, i) => {
     const m = L.members[i];
     if (m && m.mon) {
@@ -185,7 +190,8 @@ function openLink(route) {
       m && m.missed ? h("button", { class: "btn small", text: "Undo missed", onclick: () => doAction(i, { type: "unmissed", route }, route) })
         : p.save ? h("button", { class: "btn small ghost", text: "Mark missed", onclick: () => doAction(i, { type: "missed", route }, route) }) : null);
   });
-  modal(`${route} · ${STATUS_LABEL[L.status] || L.status}`, h("div", { class: "lcols" }, cols));
+  const title = route === "Starter" ? "Starters" : `Caught on ${route}`;
+  modal(`${title} · ${STATUS_LABEL[L.status] || L.status}`, h("div", { class: "lcols" }, cols));
 }
 
 function openBoxes() {
@@ -211,19 +217,6 @@ function openGraveyard() {
     h("div", { class: "pmeta", text: p.save ? `Death box: ${p.grave_box}` : "No save uploaded" }),
     p.dead.length ? h("div", { class: "box-grid" }, p.dead.map((m) => monTile(m))) : h("div", { class: "empty-note", text: "No deaths." })));
   modal("Graveyard", h("div", { class: "gcols" }, cols), undefined, true);
-}
-
-// Encounters still available: route names and in-game trades only (no spoilers).
-function openEncounters() {
-  const who = (need) => need.length === VIEW.players.filter((p) => p.save).length
-    ? "open for everyone" : `still open for ${need.map((p) => VIEW.players[p].name).join(", ")}`;
-  const row = (r) => h("div", { class: "enc" }, h("b", { text: r.route }), h("span", { class: "pmeta", text: who(r.need) }));
-  const body = h("div", { class: "encs" },
-    h("div", { class: "enc-title", text: `Routes (${VIEW.left.length})` }),
-    VIEW.left.length ? VIEW.left.map(row) : h("div", { class: "empty-note", text: "Every reachable route is used. Get another badge to open more." }),
-    h("div", { class: "enc-title", text: `In-game trades (${VIEW.trades_left.length})` }),
-    VIEW.trades_left.length ? VIEW.trades_left.map(row) : h("div", { class: "empty-note", text: "All trades done." }));
-  modal("Possible encounters", body);
 }
 
 let PW_PROMPT = null;  // one shared prompt, however many requests hit 401 at once
@@ -322,7 +315,6 @@ async function start() {
 
 $("#btn-boxes").addEventListener("click", openBoxes);
 $("#btn-grave").addEventListener("click", openGraveyard);
-$("#btn-encounters").addEventListener("click", openEncounters);
 $("#btn-settings").addEventListener("click", openSettings);
 $("#btn-newrun").addEventListener("click", newRun);
 start().catch((e) => toast(`Can't reach the tracker: ${e.message}`, true));

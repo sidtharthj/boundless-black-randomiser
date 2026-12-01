@@ -6,7 +6,7 @@ Scenario test for the Soul Link rules engine.
 Builds three players from one real save (as a template) and walks through a
 mini run: starters, a linked route, deaths via the death box (named or the
 last PC box), released Pokemon, level caps, progress-gated routes, in-game
-trades, and a new run.
+trades (not counted as encounters), and a new run.
 """
 import copy
 import os
@@ -83,9 +83,7 @@ def main(rom, sav):
           "without a GRAVE box, the LAST PC box is the death box")
 
     print("[level cap + released + trades]")
-    trade = gd["trades"][0]
-    traded = mon(7, gd["species"][str(trade["gives"])]["name"], "Route 19", 20,
-                 met_location=soullink.LINK_TRADE_NPC, tid=trade["ot"])
+    traded = mon(7, st0[0], "Route 19", 20, met_location=soullink.LINK_TRADE_NPC, tid=12345)
     P1b = save([mon(1, st0[0], None, 24, True), traded], badges=1, name="Ash")   # Venipede released
     soullink.upload(state, gd, 0, P1b, "p0.sav")
     v = soullink.compute(state, gd)
@@ -93,10 +91,11 @@ def main(rom, sav):
     check(v["players"][0]["cap"] == 21 and any("over the level cap" in w["text"] for w in v["players"][0]["warnings"]),
           "1 badge -> cap 21, Lv 24 flagged")
     check(links["Route 19"]["members"][0]["mon"]["gone"], "a Pokemon that disappeared from the save counts as released/dead")
-    check(trade["route"] in links and links[trade["route"]]["members"][0]["mon"]["pid"] == 7,
-          f"a traded Pokemon is detected as its own encounter ('{trade['route']}')")
-    check(not any(t["route"] == trade["route"] and 0 in t["need"] for t in v["trades_left"]),
-          "a finished trade leaves the 'possible encounters' list for that player")
+    check(not any(m and m["mon"]["pid"] == 7 for L in v["links"] for m in L["members"]),
+          "an in-game trade Pokemon is not linked to any route")
+    check(any(m["pid"] == 7 and not m.get("route") for m in v["players"][0]["party"]),
+          "a traded Pokemon still shows in the party, with no route")
+    check("trades_left" not in v and "left" not in v, "no trade / possible-encounter lists are sent")
     check("Virbank City" in links, "1 badge opens Virbank City on the board")
 
     print("[missed + new run]")

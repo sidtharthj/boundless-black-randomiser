@@ -19,7 +19,7 @@ from bb2rando.randomizer import (                                       # noqa: 
     WILD_SLOT_AMOUNTS, WILD_TYPE_NAMES, TYPE_NAMES)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 
 # Level caps (Normal difficulty) by number of Unova badges; no cap after 8.
 DEFAULT_LEVEL_CAPS = [15, 21, 28, 34, 38, 45, 53, 58, 74]
@@ -175,28 +175,6 @@ def build(rom_path):
     order = {p: i for i, p in enumerate(PROGRESSION)}
     routes = sorted(encounters, key=lambda p: (order.get(p, 10_000), p))
 
-    # In-game NPC trades. Skip the Xtransceiver phone trades (dozens of entries
-    # that all request the same Pokemon) and the White 2 half of version pairs.
-    trades = []
-    tr = rom.narc("/a/1/6/3")
-    rows = []
-    for i in range(tr.count()):
-        b = tr.read(i)
-        if len(b) >= 0x60:
-            rows.append((i, struct.unpack_from("<I", b, 4)[0], struct.unpack_from("<I", b, 0x5C)[0],
-                         struct.unpack_from("<H", b, 0x34)[0]))
-    wanted = {}
-    for _, _, w, _ in rows:
-        wanted[w] = wanted.get(w, 0) + 1
-    seen_pairs = set()
-    for i, gives, wants, ot in rows:
-        if wanted[wants] >= 5 or (wants, gives) in seen_pairs:
-            continue
-        seen_pairs.add((gives, wants))
-        if str(wants) in {str(k) for k in species} and str(gives) in {str(k) for k in species}:
-            trades.append({"id": i, "gives": gives, "wants": wants, "ot": ot,
-                           "route": f"Trade: wants {species[wants]['name']}"})
-
     starters, starter_place = [], "Aspertia City"
     try:
         starters = [struct.unpack_from("<H", buf, offs[0])[0] for offs in r._starter_offsets()]
@@ -212,7 +190,6 @@ def build(rom_path):
         "routes": routes,
         "encounters": {p: {m: v for m, v in t.items()} for p, t in encounters.items()},
         "starters": starters,
-        "trades": trades,
         "starter_place": starter_place,
         "type_names": TYPE_NAMES,
     }

@@ -92,40 +92,48 @@ every season, so a route never changes under you mid-run.
 ### Soul Link tracker (one person hosts, everyone uses a link)
 
 A shared web page for your run. It's **spoiler-free**: it never shows which Pokémon a route
-or trade can give you. Everything is read from the `.sav` files you upload:
+can give you. Everything is read from the `.sav` files you upload:
 
 - **Everyone's party**, with a red warning when a Pokémon is **over the level cap**. The
   caps are Boundless Black 2's Normal-mode caps (15 → 21 → 28 → 34 → 38 → 45 → 53 → 58 →
   74, none after the Champion) and are worked out from your badges.
-- **The route board** shows only routes you can **reach at your current progress** (by
-  badge count), plus any route someone has already used. For each route, it shows each
-  player's catch there **linked** across all of you.
-- **Click any Pokémon**, in a party, on the board or in a box, to see what it's linked to
-  in everyone else's game.
+- **The route board** lists the routes you can **reach at your current progress** (by
+  badge count) that **still need an encounter** from someone. Once all three of you have
+  caught something on a route, or the route has failed, it leaves the board.
+- **Click any Pokémon**, in a party or a box, to see **where it was caught** and what it's
+  linked to in everyone else's game.
 - **📦 Boxes**: everyone's PC boxes.
 - **✝ Graveyard**: all players' dead Pokémon side by side. A Pokémon is dead if it's in
   your **death box** or you released it. The death box is a box named **GRAVE** (the name
   can be changed in Settings). If you don't have one, **your last PC box** is the death
   box. When one Pokémon in a link dies, the whole link dies and its partners get flagged:
   *"Its link from Route 19 is dead. Release it or box it for good."*
-- **🌿 Possible encounters**: the reachable routes and **in-game trades** that still have
-  an encounter available. Trades count as encounters and are listed by what the NPC asks
-  for (e.g. *Trade: wants Cottonee*). When you do a trade, the tracker recognises the
-  traded Pokémon in your save.
 - **Rule checks**: linked partners must be in the party together, and a route that
   someone failed fails for everyone.
-- **Run number**, with a *Past runs* history.
+- **Run number** in the top right, next to **⚙ Settings** and **↻ New run**, with a
+  *Past runs* history.
+
+In-game trades don't count as encounters. A traded Pokémon shows in your party but isn't
+linked to anything.
 
 **Hosting it (the host needs Python 3):**
 
-1. Double-click **`Start Tracker.bat`**. The first time, it asks you to pick the
+1. Double-click **`Start Tracker.bat`** in the project folder (the tracker's code is in
+   the `tracker` folder next to it). The first time, it asks you to pick the
    **randomized ROM everyone is playing** and a **room password**, then remembers both.
    It prints `Soul Link tracker running: http://localhost:8765`.
-2. In **VS Code or Antigravity**, open the **Ports** panel, click **Forward a Port**, and
-   enter **8765**. Right-click the port, choose **Port Visibility → Public**, and copy the
-   forwarded address.
+2. Make a public link to port **8765**. Any one of these works:
+   - **Antigravity or VS Code:** open any folder, open the **Ports** tab in the bottom
+     panel (or run *Ports: Focus on Ports View* from the command palette), click
+     **Forward a Port** and enter **8765**. Sign in with GitHub if asked. Right-click the
+     port, choose **Port Visibility → Public**, and copy the **Forwarded Address**.
+   - **No Ports tab, or the link won't open for friends:** install Cloudflare's free
+     tunnel (`winget install Cloudflare.cloudflared`), then run
+     `cloudflared tunnel --url http://localhost:8765` and copy the
+     `https://….trycloudflare.com` link it prints. No account needed.
 3. Send that link and the room password to your friends. They just open it in a browser.
-   The first visit shows a "developer tunnel" notice, which they click through.
+   A VS Code/Antigravity link shows a "developer tunnel" notice first; they click
+   *Continue*.
 4. Keep your PC and the tracker running while you play. The link may change between
    sessions, so resend it if it does.
 

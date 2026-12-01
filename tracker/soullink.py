@@ -46,22 +46,12 @@ def _key(p, x):
 
 # ---------------------------------------------------------------- encounters
 LINK_TRADE_NPC = 30002   # Gen 5 met location of every NPC in-game trade
-TRADE_ROUTE_UNKNOWN = "In-game trade"
-
-
-def _trade_route(mon, gd):
-    """Which in-game trade a traded Pokemon came from: partner's trainer ID, then
-    the received species' evolution family (two trades share a trainer ID)."""
-    fam = lambda sp: gd["species"].get(str(sp), {}).get("family", sp)
-    cands = [t for t in gd.get("trades", []) if t["ot"] == mon.get("tid")]
-    if len(cands) > 1:
-        cands = [t for t in cands if fam(t["gives"]) == fam(mon["species"])] or cands
-    return cands[0]["route"] if cands else TRADE_ROUTE_UNKNOWN
 
 
 def _route_of(mon, gd):
+    """Route a Pokemon counts for, or None if it doesn't count (in-game trades)."""
     if mon["met_location"] == LINK_TRADE_NPC:
-        return _trade_route(mon, gd)
+        return None
     places = gd["places"]
     place = places[mon["met_location"]] if mon["met_location"] < len(places) else f"Location {mon['met_location']}"
     # The starter is received at Lv 5 in the starter town (wild Pokemon there are
@@ -153,6 +143,7 @@ def compute(state, gd):
         routes = {}
         for m in mons:
             routes.setdefault(m["route"], []).append(m)
+        routes.pop(None, None)  # traded Pokemon aren't encounters
         for route, cands in routes.items():
             pick = manual["pick"].get(_key(p, route))
             chosen = next((c for c in cands if c["pid"] == pick), cands[0])
@@ -195,21 +186,6 @@ def compute(state, gd):
             if m and "mon" in m:
                 link_of[(p, m["mon"]["pid"])] = L
 
-    # encounters still to do on reachable routes, plus in-game trades
-    uploaded = [p for p, pl in enumerate(players) if pl["save"]]
-    left, trades_left = [], []
-    for L in links:
-        if L["route"] == STARTER_ROUTE or L["route"] not in reachable:
-            continue
-        need = [p for p in uploaded if L["members"][p] is None]
-        if need and L["status"] not in ("dead", "failed"):
-            left.append({"route": L["route"], "need": need})
-    for t in gd.get("trades", []):
-        members = by_route.get(t["route"], [None] * n)
-        need = [p for p in uploaded if members[p] is None]
-        if need:
-            trades_left.append({"route": t["route"], "need": need})
-
     # rule checks
     for p, info in enumerate(players):
         mons = info.pop("_mons", [])
@@ -244,8 +220,6 @@ def compute(state, gd):
         "badges": badges,
         "players": players,
         "links": links,
-        "left": left,
-        "trades_left": trades_left,
         "dead_count": sum(len(p["dead"]) for p in players),
         "history": state["history"],
     }
