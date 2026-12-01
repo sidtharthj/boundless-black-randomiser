@@ -39,6 +39,8 @@ randomized game.
 2. **1. Your Boundless Black 2 ROM → Browse…** and pick your `.nds`.
    It should say **"OK – Boundless Black 2 detected"**.
 3. **2. What to randomize:** everything is on by default. Untick anything you don't want.
+   Pick a **Power scaling** setting if you want replacements to be about as strong as
+   the Pokémon they replace (see section 5).
 4. **3. Seed & share code:** leave it, or press **New seed** for a different game.
 5. **4. Save randomized ROM as:** the default is next to your ROM. Tick **spoiler log** if
    you want a text file listing every route's Pokémon (it spoils the surprise!).
@@ -47,16 +49,40 @@ randomized game.
 
 ## 4. Playing a Soul Link together
 
-Everyone needs the **same randomized game**. You don't have to send a 512 MB file around:
+### What the seed and share code actually do
 
-1. **One person** randomizes, then clicks **Copy** next to the share code
-   (it looks like `BB2R1-123456789-7B-52C01A46`) and sends it in your group chat.
+- **Seed:** the number that drives all the randomness. The same seed with the same
+  options and the same base ROM always makes the exact same game.
+- **Share code** (e.g. `BB2R2-123456789-7B-52C01A46`): your seed, the options you ticked
+  and your base ROM's fingerprint, packed into one line. Pasting someone's code copies
+  their exact setup. In the app, the **"What does this mean?"** button explains this too.
+
+| ✅ The SAME for everyone using the code | 🎲 DIFFERENT for each player (rolled by the game while you play) |
+|---|---|
+| The 3 starters (same Pokémon in the same ball) | Which Pokémon you actually run into first on a route |
+| Which Pokémon *can* appear on each route, and their levels | Natures, IVs, gender, shininess |
+| Every trainer's, gym leader's and rival's team and moves | Which of its abilities a wild Pokémon has |
+| Every species' abilities | Everything else decided during battles |
+| The move each TM teaches, and who can learn which TM | |
+
+So if Tepig's ball becomes Jumpluff, it's Jumpluff for all of you. On a route, though,
+you all share the same *list* of possible Pokémon, and who you meet first is luck. That's
+normal for a Soul Link, because you link catches by **route**, not by species.
+
+### Generating the same game
+
+You don't have to send a 512 MB file around:
+
+1. **One person** randomizes, then clicks **Copy** next to the share code and sends it in
+   your group chat.
 2. **Everyone else** opens the app and picks *their own* Boundless Black 2 ROM. Then they
    paste the code into **Share code**, click **Use pasted code**, and press **Randomize!**
 3. **Compare the "ROM fingerprint"** shown at the end. If everyone's matches, you're all
    playing the identical game.
    - If the app warns **"Different base ROM"**, someone has a different Boundless Black 2
      file (wrong version, or a bad patch). Everyone must use the same patched v1.0.8 ROM.
+   - Everyone should use the **same version of this app**. Codes starting with `BB2R2`
+     need v1.1 or newer, and older versions refuse them rather than making a different game.
 
 Classic Soul Link rules: each route's first encounter is linked across all players. If one
 linked Pokémon faints, its partners are gone too. Wild encounters use the same table in
@@ -72,6 +98,7 @@ every season, so a route never changes under you mid-run.
 | **Abilities** | Every Pokémon gets random abilities (a Pokémon with one ability still has one). |
 | **TM moves** | Each of the 95 TMs teaches a random move (no duplicates, never Struggle or an HM move). The disc colour matches the new move's type. **HMs are never changed.** |
 | **TM compatibility** | Shuffles which Pokémon can learn which TM. Each Pokémon still learns about as many TMs as before. **HM compatibility is untouched**, so you can always Surf, Cut, etc. |
+| **Power scaling** *(Off / Strict / Lenient)* | Applies to wild encounters, trainers and starters. **Strict:** each replacement has the *exact same* base stat total (BST) as the Pokémon it replaces. **Lenient:** BST within ±10. **Legendaries only become Legendaries, and Mythicals only become Mythicals**; regular Pokémon never turn into either. A Pokémon is never replaced by itself. If nothing else has a close enough BST (e.g. Arceus's 720), the closest available totals are used. |
 
 **Not randomized:** level-up movesets, base stats, types, evolutions and items.
 
@@ -105,13 +132,15 @@ every season, so a route never changes under you mid-run.
 ### Command line
 
 ```
-python -m bb2rando.cli "Boundless Black 2.nds" "randomized.nds" --code BB2R1-123456789-7B
-python -m bb2rando.cli in.nds out.nds --seed 42 --no-abilities --any-starters --log spoiler.txt
+python -m bb2rando.cli "Boundless Black 2.nds" "randomized.nds" --code BB2R2-123456789-7B
+python -m bb2rando.cli in.nds out.nds --seed 42 --power strict --no-abilities --log spoiler.txt
 BB2-Randomizer.exe --cli in.nds out.nds --code ...     # the exe works headless too
 ```
 
-**Share code format:** `BB2R1-<seed>-<flags hex>[-<base ROM CRC32>]`. The flag bits are:
-wild=1, starters=2, any-starters=4, trainers=8, abilities=16, tm_moves=32, tm_compat=64.
+**Share code format:** `BB2R2-<seed>-<flags hex>[-<base ROM CRC32>]`. The flag bits are:
+wild=1, starters=2, any-starters=4, trainers=8, abilities=16, tm_moves=32, tm_compat=64,
+and bits 7–8 hold power scaling (0 off, 1 strict, 2 lenient). v1.0 `BB2R1` codes are still
+accepted and produce the same ROM as v1.0.
 Each feature uses its own RNG seeded with `"<seed>:<feature>"`. That means the output is
 byte-identical for the same base ROM and code, and toggling one feature doesn't change
 the others.

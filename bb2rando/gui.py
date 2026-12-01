@@ -13,7 +13,35 @@ import zlib
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from .randomizer import Settings, new_seed, randomize_file, GAMECODE, __version__
+from .randomizer import (Settings, new_seed, randomize_file, GAMECODE, __version__,
+                         POWER_OFF, POWER_STRICT, POWER_LENIENT)
+
+SHARE_CODE_HELP = """\
+SEED
+The number that drives all the randomness. The same seed with the same options \
+and the same base ROM always makes the exact same game.
+
+SHARE CODE  (e.g. BB2R2-123456789-7B-52C01A46)
+Your seed + the options you ticked + your base ROM's fingerprint, packed into \
+one line. Paste a friend's code and press "Use pasted code" to copy their exact \
+setup. Everyone should use the same version of this app.
+
+SAME for everyone using the code:
+  - The 3 starters (same Pokemon in the same ball)
+  - Which Pokemon can appear on every route, and at what levels
+  - Every trainer's, gym leader's and rival's team and moves
+  - Every species' abilities
+  - The move each TM teaches, and who can learn which TM
+
+DIFFERENT for each player (rolled by the game while you play):
+  - Which Pokemon you actually run into first on a route
+    (same list of possibilities, different luck)
+  - Natures, IVs, gender, shininess, and which of its abilities
+    a wild Pokemon has
+  - Everything else decided during battles
+
+That's normal for a Soul Link: you link catches by ROUTE, not by species.
+To check you all have the same game, compare the ROM fingerprint shown at the end."""
 
 OPTIONS = [
     ("wild", "Wild encounters", "random Pokemon on every route (levels kept)"),
@@ -63,6 +91,19 @@ class App:
                         variable=self.any_starters, command=self.update_code).grid(
             row=len(OPTIONS), column=0, columnspan=2, sticky="w", pady=(4, 0))
 
+        pw = ttk.Frame(f2)
+        pw.grid(row=len(OPTIONS) + 1, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(pw, text="Power scaling:").grid(row=0, column=0, sticky="w")
+        self.power = tk.IntVar(value=POWER_OFF)
+        for c, (val, label) in enumerate([(POWER_OFF, "Off"),
+                                          (POWER_STRICT, "Strict (same base stats)"),
+                                          (POWER_LENIENT, "Lenient (+/-10 base stats)")]):
+            ttk.Radiobutton(pw, text=label, value=val, variable=self.power,
+                            command=self.update_code).grid(row=0, column=c + 1, padx=(8, 0))
+        ttk.Label(f2, text="Wild, trainer and starter Pokemon become ones with a similar base stat total.\n"
+                           "Legendaries only become Legendaries, Mythicals only Mythicals.",
+                  foreground="#666").grid(row=len(OPTIONS) + 2, column=0, columnspan=2, sticky="w")
+
         # 3. Seed / share code
         f3 = ttk.LabelFrame(main, text="3. Seed & share code (for playing together)", padding=8)
         f3.grid(row=2, column=0, sticky="ew", **pad)
@@ -78,8 +119,10 @@ class App:
                                                                   sticky="w", pady=(6, 0))
         ttk.Button(f3, text="Copy", command=self.copy_code).grid(row=1, column=3, padx=(6, 0), pady=(6, 0))
         ttk.Button(f3, text="Use pasted code", command=self.apply_code).grid(row=1, column=4, padx=(6, 0), pady=(6, 0))
-        ttk.Label(f3, text="Same share code + same base ROM = identical ROM for everyone.",
-                  foreground="#666").grid(row=2, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        ttk.Label(f3, text="Same share code + same base ROM = identical game for everyone.",
+                  foreground="#666").grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        ttk.Button(f3, text="What does this mean?", command=self.explain).grid(
+            row=2, column=3, columnspan=2, sticky="e", pady=(4, 0))
 
         # 4. Output
         f4 = ttk.LabelFrame(main, text="4. Save randomized ROM as", padding=8)
@@ -108,7 +151,11 @@ class App:
     def settings(self):
         seed = int(self.seed_var.get().strip())
         kw = {k: v.get() for k, v in self.opt.items()}
-        return Settings(seed=seed, starters_any=self.any_starters.get(), **kw)
+        return Settings(seed=seed, starters_any=self.any_starters.get(),
+                        power=self.power.get(), **kw)
+
+    def explain(self):
+        messagebox.showinfo("Seed & share code", SHARE_CODE_HELP)
 
     def update_code(self):
         try:
@@ -135,6 +182,7 @@ class App:
         for k in self.opt:
             self.opt[k].set(getattr(s, k))
         self.any_starters.set(s.starters_any)
+        self.power.set(s.power)
         if crc is not None and self.rom_crc is not None and crc != self.rom_crc:
             messagebox.showwarning(
                 "Different base ROM",

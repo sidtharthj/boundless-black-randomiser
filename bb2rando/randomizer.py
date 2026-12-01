@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields
 from . import gen5text, lz
 from .rom import Rom, RomError
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 GAMECODE = "IMWE"  # Boundless Black 2
 
 # ---------------- data locations (BW2 layout, verified on BB2 v1.0.8) --------
@@ -61,6 +61,45 @@ _PROP_NAMES = {
 }
 
 
+# Official Legendary and Mythical Pokemon (Gen 1-9). Matched to the ROM by name,
+# because this hack doesn't store Gen 6-9 in National Dex order and shortens
+# long names to 10 characters (e.g. "IronValint"). With power scaling on, each
+# class only rolls into itself: regular->regular, Legendary->Legendary,
+# Mythical->Mythical.
+LEGENDARY_NAMES = [
+    "Articuno", "Zapdos", "Moltres", "Mewtwo", "Raikou", "Entei", "Suicune", "Lugia",
+    "Ho-Oh", "Regirock", "Regice", "Registeel", "Latias", "Latios", "Kyogre", "Groudon",
+    "Rayquaza", "Uxie", "Mesprit", "Azelf", "Dialga", "Palkia", "Heatran", "Regigigas",
+    "Giratina", "Cresselia", "Cobalion", "Terrakion", "Virizion", "Tornadus", "Thundurus",
+    "Reshiram", "Zekrom", "Landorus", "Kyurem", "Xerneas", "Yveltal", "Zygarde",
+    "Type: Null", "Silvally", "Tapu Koko", "Tapu Lele", "Tapu Bulu", "Tapu Fini", "Cosmog",
+    "Cosmoem", "Solgaleo", "Lunala", "Necrozma", "Zacian", "Zamazenta", "Eternatus",
+    "Kubfu", "Urshifu", "Regieleki", "Regidrago", "Glastrier", "Spectrier", "Calyrex",
+    "Enamorus", "Wo-Chien", "Chien-Pao", "Ting-Lu", "Chi-Yu", "Koraidon", "Miraidon",
+    "Okidogi", "Munkidori", "Fezandipiti", "Ogerpon", "Terapagos",
+]
+MYTHICAL_NAMES = [
+    "Mew", "Celebi", "Jirachi", "Deoxys", "Phione", "Manaphy", "Darkrai", "Shaymin",
+    "Arceus", "Victini", "Keldeo", "Meloetta", "Genesect", "Diancie", "Hoopa", "Volcanion",
+    "Magearna", "Marshadow", "Zeraora", "Meltan", "Melmetal", "Zarude", "Pecharunt",
+]
+CLASS_REGULAR, CLASS_LEGENDARY, CLASS_MYTHICAL = 0, 1, 2
+CLASS_NAMES = {CLASS_REGULAR: "regular", CLASS_LEGENDARY: "Legendary", CLASS_MYTHICAL: "Mythical"}
+POWER_OFF, POWER_STRICT, POWER_LENIENT = 0, 1, 2
+POWER_TOLERANCE = {POWER_STRICT: 0, POWER_LENIENT: 10}   # base stat total points
+POWER_LABELS = {POWER_OFF: "Off", POWER_STRICT: "Strict (same base stat total)",
+                POWER_LENIENT: "Lenient (base stat total +/-10)"}
+
+
+def _norm(s):
+    return "".join(c for c in s.lower() if c.isalnum())
+
+
+def _is_subsequence(short, long):
+    it = iter(long)
+    return all(c in it for c in short)
+
+
 def _is_real_species_name(nm: str) -> bool:
     nm = nm.strip()
     if not nm:
@@ -82,30 +121,37 @@ class Settings:
     abilities: bool = True
     tm_moves: bool = True
     tm_compat: bool = True
+    power: int = POWER_OFF       # 0 off, 1 strict (same BST), 2 lenient (BST +/-10)
 
     _FLAG_ORDER = ("wild", "starters", "starters_any", "trainers",
                    "abilities", "tm_moves", "tm_compat")
 
     def flags(self) -> int:
-        return sum(1 << i for i, n in enumerate(self._FLAG_ORDER) if getattr(self, n))
+        bits = sum(1 << i for i, n in enumerate(self._FLAG_ORDER) if getattr(self, n))
+        return bits | (self.power << 7)
 
     def to_code(self, rom_crc=None) -> str:
-        code = f"BB2R1-{self.seed}-{self.flags():02X}"
+        # "BB2R2" = v1.1 code format. Older app versions reject it instead of
+        # silently producing a different ROM.
+        code = f"BB2R2-{self.seed}-{self.flags():02X}"
         if rom_crc is not None:
             code += f"-{rom_crc:08X}"
         return code
 
     @classmethod
     def from_code(cls, code: str):
-        """Parse a share code. Returns (Settings, rom_crc_or_None)."""
-        m = re.fullmatch(r"\s*BB2R1-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
+        """Parse a share code (BB2R1 from v1.0, or BB2R2). Returns (Settings, rom_crc_or_None)."""
+        m = re.fullmatch(r"\s*BB2R([12])-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
         if not m:
             raise ValueError("That doesn't look like a BB2 randomizer share code.")
-        s = cls(seed=int(m.group(1)))
-        fl = int(m.group(2), 16)
+        s = cls(seed=int(m.group(2)))
+        fl = int(m.group(3), 16)
         for i, n in enumerate(cls._FLAG_ORDER):
             setattr(s, n, bool(fl & (1 << i)))
-        crc = int(m.group(3), 16) if m.group(3) else None
+        s.power = (fl >> 7) & 3 if m.group(1) == "2" else POWER_OFF
+        if s.power not in (POWER_OFF, POWER_STRICT, POWER_LENIENT):
+            raise ValueError("Share code has an unknown power-scaling setting.")
+        crc = int(m.group(4), 16) if m.group(4) else None
         return s, crc
 
 
@@ -121,6 +167,9 @@ class Randomizer:
         self.summary = {}
         self._names = self._moves = self._valid = None
         self._learn = {}
+        self._bst = self._classes = None
+        self._similar_cache = {}
+        self.unmatched_special = []
 
     def rng(self, feature):
         return random.Random(f"{self.s.seed}:{feature}")
@@ -172,6 +221,64 @@ class Randomizer:
     def mname(self, mv):
         n = self.move_names()
         return n[mv] if 0 <= mv < len(n) else f"#{mv}"
+
+    # ---- power scaling ----
+    def bst(self, sp):
+        """Base stat total (HP+Atk+Def+Spe+SpA+SpD = personal bytes 0..5)."""
+        if self._bst is None:
+            pers = self.rom.narc(PATH_PERSONAL)
+            buf = self.rom.buf
+            self._bst = [sum(buf[pers.abs_range(i)[0]:pers.abs_range(i)[0] + 6])
+                         for i in range(pers.count())]
+        return self._bst[sp] if 0 <= sp < len(self._bst) else 0
+
+    def species_class(self, sp):
+        """CLASS_REGULAR / CLASS_LEGENDARY / CLASS_MYTHICAL, matched by name."""
+        if self._classes is None:
+            names = self.species_names()
+            valid = self.valid_species()
+            norm = {sp_: _norm(names[sp_]) for sp_ in valid}
+            self._classes = {}
+            for cls, wanted in ((CLASS_LEGENDARY, LEGENDARY_NAMES), (CLASS_MYTHICAL, MYTHICAL_NAMES)):
+                for full in wanted:
+                    n = _norm(full)
+                    hits = [x for x in valid if norm[x] == n]
+                    if not hits:  # names over 10 chars are abbreviated in this hack
+                        hits = [x for x in valid if len(norm[x]) >= 8 and norm[x][:4] == n[:4]
+                                and _is_subsequence(norm[x], n)]
+                    if len(hits) == 1:
+                        self._classes[hits[0]] = cls
+                    else:
+                        self.unmatched_special.append((full, [names[h] for h in hits]))
+        return self._classes.get(sp, CLASS_REGULAR)
+
+    def similar(self, sp, pool, exclude=()):
+        """Candidates from `pool` for replacing `sp` under power scaling: same class
+        (regular/Legendary/Mythical) and a base stat total within the tolerance.
+        Never returns `sp` itself if anything else qualifies; if nothing is in
+        range, the window widens in steps of 5 until the closest totals are found."""
+        key = (sp, id(pool), frozenset(exclude))
+        if key in self._similar_cache:
+            return self._similar_cache[key]
+        cls = self.species_class(sp)
+        cands = [c for c in pool if self.species_class(c) == cls and c not in exclude]
+        if not cands:
+            cands = [c for c in pool if c not in exclude]
+        alts = [c for c in cands if c != sp] or cands
+        target, tol = self.bst(sp), POWER_TOLERANCE[self.s.power]
+        while True:
+            sel = [c for c in alts if abs(self.bst(c) - target) <= tol]
+            if sel or not alts:
+                break
+            tol += 5
+        self._similar_cache[key] = sel
+        return sel
+
+    def pick(self, rng, original, pool, exclude=()):
+        """One replacement for `original` honouring the power-scaling setting."""
+        if self.s.power == POWER_OFF:
+            return rng.choice(pool)
+        return rng.choice(self.similar(original, pool, exclude))
 
     # ---- learnsets / evolutions ----
     def learnset(self, sp):
@@ -289,7 +396,8 @@ class Randomizer:
             for ti, amt in enumerate(WILD_SLOT_AMOUNTS):
                 if buf[base + ti]:  # encounter type in use
                     for k in range(amt):
-                        struct.pack_into("<H", buf, o + k * 4, rng.choice(pool))  # forme 0
+                        orig = struct.unpack_from("<H", buf, o + k * 4)[0] & 0x7FF
+                        struct.pack_into("<H", buf, o + k * 4, self.pick(rng, orig, pool))  # forme 0
                 o += amt * 4
             # same table in every season: a route never changes under you
             for b in range(1, nblocks):
@@ -333,9 +441,16 @@ class Randomizer:
                     and any(t in vset for t in targets.get(sp, []))]
         pg = self.rom.narc(PATH_POKEGRA)
         pool = [sp for sp in pool if self._sprite_base(sp, pg) is not None]
-        new = rng.sample(pool, 3)
         buf = self.rom.buf
-        for sp, offs in zip(new, self._starter_offsets()):
+        offsets = self._starter_offsets()
+        if self.s.power == POWER_OFF:
+            new = rng.sample(pool, 3)
+        else:  # each ball gets something as strong as the starter it replaces
+            new = []
+            for offs in offsets:
+                orig = struct.unpack_from("<H", buf, offs[0])[0]
+                new.append(self.pick(rng, orig, pool, exclude=frozenset(new)))
+        for sp, offs in zip(new, offsets):
             for o in offs:
                 struct.pack_into("<H", buf, o, sp)
         # cries on the selection screen
@@ -372,7 +487,8 @@ class Randomizer:
             for _ in range(num):
                 if off + entry > pend:
                     break
-                sp = rng.choice(pool)
+                orig = struct.unpack_from("<H", buf, off + 4)[0] & 0x7FF
+                sp = self.pick(rng, orig, pool)
                 struct.pack_into("<HH", buf, off + 4, sp, 0)  # species, forme 0
                 if has_moves:
                     level = struct.unpack_from("<H", buf, off + 2)[0]
@@ -400,6 +516,7 @@ class Randomizer:
     def spoiler_log(self, code, out_crc=None) -> str:
         L = [f"Boundless Black 2 Randomizer v{__version__} - spoiler log",
              f"Share code: {code}",
+             f"Power scaling: {POWER_LABELS[self.s.power]}",
              f"Base ROM fingerprint: {self.rom.input_crc32:08X}"]
         if out_crc is not None:
             L.append(f"Output ROM fingerprint: {out_crc:08X}")

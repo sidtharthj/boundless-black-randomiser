@@ -17,9 +17,29 @@ from bb2rando.randomizer import (                            # noqa: E402
     Randomizer, Settings, PATH_PERSONAL, PATH_WILD, PATH_TRAINERS, PATH_TRPARTY,
     PATH_SCRIPTS, PATH_STARTER_GFX, PATH_MOVEDATA, OFF_ABILITIES, OFF_TM_COMPAT,
     TM_COUNT, WILD_SEASON_LEN, WILD_SLOT_AMOUNTS, STARTER_CRY_OVERLAY,
-    STARTER_CRY_PREFIX, TM_ITEM_IDS, HM_ITEM_IDS, ITEM_PAL_PREFIX, GAMECODE)
+    STARTER_CRY_PREFIX, TM_ITEM_IDS, HM_ITEM_IDS, ITEM_PAL_PREFIX, GAMECODE,
+    POWER_TOLERANCE, CLASS_NAMES)
 
 fails = []
+_min_d = {}
+
+
+def power_ok(r, s, orig, new, pool):
+    """Independent check of a power-scaled pick: same class, never the original
+    itself (if alternatives exist), and BST within tolerance - or, when nothing
+    is within tolerance, within the closest available band (5-point steps)."""
+    if r.species_class(new) != r.species_class(orig):
+        return False
+    key = (orig, id(pool))
+    if key not in _min_d:
+        alts = [c for c in pool if c != orig and r.species_class(c) == r.species_class(orig)]
+        _min_d[key] = min((abs(r.bst(c) - r.bst(orig)) for c in alts), default=None)
+    md = _min_d[key]
+    if md is None:
+        return True
+    tol = POWER_TOLERANCE[s.power]
+    limit = tol if md <= tol else tol + 5 * -(-(md - tol) // 5)
+    return new != orig and abs(r.bst(new) - r.bst(orig)) <= limit
 
 
 def check(cond, msg):
@@ -99,10 +119,11 @@ def main(base_p, out_p, code):
         check(all(struct.unpack_from("<H", arm9, p1 + it * 4 + 2)[0] in pals for it in TM_ITEM_IDS),
               "TM disc palettes are valid palettes")
 
+    valid_list = rb.valid_species()
     if s.wild:
         print("[wild]")
         eb, eo = base.narc(PATH_WILD), out.narc(PATH_WILD)
-        bad = lvl = rate = seasons = total = 0
+        bad = lvl = rate = seasons = total = pbad = 0
         for i in range(eb.count()):
             sb, _ = eb.abs_range(i)
             so, _ = eo.abs_range(i)
@@ -114,8 +135,12 @@ def main(base_p, out_p, code):
                     for k in range(amt):
                         x = o + k * 4
                         total += 1
-                        if (struct.unpack_from("<H", O, so + x)[0] & 0x7FF) not in valid:
+                        new = struct.unpack_from("<H", O, so + x)[0] & 0x7FF
+                        if new not in valid:
                             bad += 1
+                        if s.power and not power_ok(rb, s, struct.unpack_from("<H", B, sb + x)[0] & 0x7FF,
+                                                    new, valid_list):
+                            pbad += 1
                         if B[sb + x + 2:sb + x + 4] != O[so + x + 2:so + x + 4]:
                             lvl += 1
                 o += amt * 4
@@ -126,6 +151,8 @@ def main(base_p, out_p, code):
         check(total > 5000 and bad == 0, f"{total} active slots (season 1), all real species ({bad} bad)")
         check(lvl == 0 and rate == 0, f"levels & rates kept ({lvl} level, {rate} rate diffs)")
         check(seasons == 0, "seasons unified")
+        if s.power:
+            check(pbad == 0, f"power scaling: class kept + base stat total in range ({pbad} bad)")
 
     if s.starters:
         print("[starters]")
@@ -134,6 +161,11 @@ def main(base_p, out_p, code):
         st = [g[0] for g in words]
         check(all(len(set(g)) == 1 for g in words), "each starter written consistently (3 places each)")
         check(len(set(st)) == 3 and all(x in valid for x in st), f"3 distinct real starters: {[ro.sname(x) for x in st]}")
+        if s.power:
+            orig = [struct.unpack_from("<H", B, g[0])[0] for g in rb._starter_offsets()]
+            check(all(rb.species_class(a) == rb.species_class(b) for a, b in zip(orig, st)),
+                  "power scaling: starters keep their class; BSTs " +
+                  ", ".join(f"{rb.sname(a)} {rb.bst(a)} -> {ro.sname(b)} {rb.bst(b)}" for a, b in zip(orig, st)))
         ov = out.overlay(STARTER_CRY_OVERLAY)
         p = ov.find(STARTER_CRY_PREFIX) + len(STARTER_CRY_PREFIX)
         check([struct.unpack_from("<H", ov, p + k * 2)[0] for k in range(3)] == st, "starter cries match")
@@ -150,7 +182,7 @@ def main(base_p, out_p, code):
     if s.trainers:
         print("[trainers]")
         tdb, tpb, tpo = base.narc(PATH_TRAINERS), base.narc(PATH_TRPARTY), out.narc(PATH_TRPARTY)
-        bad = other = moves = total = 0
+        bad = other = moves = total = pbad = 0
         for i in range(1, tdb.count()):
             td = tdb.read(i)
             if len(td) < 4:
@@ -168,6 +200,9 @@ def main(base_p, out_p, code):
                 sp = struct.unpack_from("<H", O, so + x + 4)[0]
                 if sp not in valid:
                     bad += 1
+                if s.power and not power_ok(rb, s, struct.unpack_from("<H", B, sb + x + 4)[0] & 0x7FF,
+                                            sp, valid_list):
+                    pbad += 1
                 a, b = bytearray(B[sb + x:sb + x + entry]), bytearray(O[so + x:so + x + entry])
                 a[4:8] = b[4:8] = bytes(4)
                 if mv:
@@ -181,6 +216,8 @@ def main(base_p, out_p, code):
         check(total > 3000 and bad == 0, f"{total} trainer Pokemon, all real species ({bad} bad)")
         check(moves == 0, f"scripted movesets = natural moveset ({moves} bad)")
         check(other == 0, f"levels/IVs/items/abilities kept ({other} bad)")
+        if s.power:
+            check(pbad == 0, f"power scaling: class kept + base stat total in range ({pbad} bad)")
 
     print()
     print("ALL CHECKS PASSED" if not fails else f"{len(fails)} CHECK(S) FAILED")

@@ -4,7 +4,8 @@ Command-line interface.
   python -m bb2rando.cli <in.nds> <out.nds> [--code BB2R1-...] [--seed N]
                          [--no-wild] [--no-starters] [--any-starters]
                          [--no-trainers] [--no-abilities] [--no-tm-moves]
-                         [--no-tm-compat] [--log spoiler.txt]
+                         [--no-tm-compat] [--power off|strict|lenient]
+                         [--log spoiler.txt]
 """
 import argparse
 import sys
@@ -23,6 +24,9 @@ def main(argv=None):
         ap.add_argument(f"--no-{name}", action="store_true")
     ap.add_argument("--any-starters", action="store_true",
                     help="starters can be any Pokemon (default: unevolved ones that evolve)")
+    ap.add_argument("--power", choices=["off", "strict", "lenient"], default="off",
+                    help="power scaling: strict = same base stat total, lenient = +/-10; "
+                         "Legendary/Mythical only roll into their own class")
     ap.add_argument("--log", help="write a spoiler log to this path")
     ap.add_argument("--version", action="version", version=__version__)
     a = ap.parse_args(argv)
@@ -34,7 +38,8 @@ def main(argv=None):
                      wild=not a.no_wild, starters=not a.no_starters,
                      starters_any=a.any_starters, trainers=not a.no_trainers,
                      abilities=not a.no_abilities, tm_moves=not a.no_tm_moves,
-                     tm_compat=not a.no_tm_compat)
+                     tm_compat=not a.no_tm_compat,
+                     power={"off": 0, "strict": 1, "lenient": 2}[a.power])
     res = randomize_file(a.input, a.output, s, a.log, progress=lambda m: print(m, flush=True))
     print(f"Done: {a.output}")
     print(f"Share code:         {res['code']}")
