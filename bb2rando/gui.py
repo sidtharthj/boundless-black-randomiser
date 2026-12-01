@@ -1,0 +1,287 @@
+"""
+Simple desktop GUI (tkinter, ships with Python - no extra installs).
+
+Pick your Boundless Black 2 ROM, tick what to randomize, press Randomize.
+The share code lets friends produce the exact same ROM for a soullink.
+"""
+import os
+import queue
+import sys
+import threading
+import traceback
+import zlib
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+from .randomizer import Settings, new_seed, randomize_file, GAMECODE, __version__
+
+OPTIONS = [
+    ("wild", "Wild encounters", "random Pokemon on every route (levels kept)"),
+    ("starters", "Starters", "3 random starters (sprite + cry shown)"),
+    ("trainers", "Trainers", "random teams, using their own moves"),
+    ("abilities", "Abilities", "every Pokemon gets random abilities"),
+    ("tm_moves", "TM moves", "random move per TM (HMs unchanged)"),
+    ("tm_compat", "TM compatibility", "random who-can-learn-which-TM"),
+]
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        root.title(f"Boundless Black 2 Randomizer v{__version__}")
+        root.resizable(False, False)
+        self.q = queue.Queue()
+        self.rom_crc = None
+        self.busy = False
+
+        pad = {"padx": 10, "pady": 4}
+        main = ttk.Frame(root, padding=12)
+        main.grid(sticky="nsew")
+
+        # 1. ROM
+        f1 = ttk.LabelFrame(main, text="1. Your Boundless Black 2 ROM", padding=8)
+        f1.grid(row=0, column=0, sticky="ew", **pad)
+        self.in_var = tk.StringVar()
+        ttk.Entry(f1, textvariable=self.in_var, width=52).grid(row=0, column=0)
+        ttk.Button(f1, text="Browse...", command=self.pick_input).grid(row=0, column=1, padx=(6, 0))
+        self.rom_status = ttk.Label(f1, text="Choose your patched Boundless Black 2 .nds file.",
+                                    foreground="#555")
+        self.rom_status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        # 2. Options
+        f2 = ttk.LabelFrame(main, text="2. What to randomize", padding=8)
+        f2.grid(row=1, column=0, sticky="ew", **pad)
+        self.opt = {}
+        for i, (key, label, tip) in enumerate(OPTIONS):
+            v = tk.BooleanVar(value=True)
+            self.opt[key] = v
+            ttk.Checkbutton(f2, text=label, variable=v, command=self.update_code).grid(
+                row=i, column=0, sticky="w")
+            ttk.Label(f2, text=tip, foreground="#666").grid(row=i, column=1, sticky="w", padx=(8, 0))
+        self.any_starters = tk.BooleanVar(value=False)
+        ttk.Checkbutton(f2, text="Starters can be ANY Pokemon (default: unevolved ones that evolve)",
+                        variable=self.any_starters, command=self.update_code).grid(
+            row=len(OPTIONS), column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        # 3. Seed / share code
+        f3 = ttk.LabelFrame(main, text="3. Seed & share code (for playing together)", padding=8)
+        f3.grid(row=2, column=0, sticky="ew", **pad)
+        ttk.Label(f3, text="Seed:").grid(row=0, column=0, sticky="w")
+        self.seed_var = tk.StringVar(value=str(new_seed()))
+        se = ttk.Entry(f3, textvariable=self.seed_var, width=14)
+        se.grid(row=0, column=1, sticky="w")
+        se.bind("<KeyRelease>", lambda e: self.update_code())
+        ttk.Button(f3, text="New seed", command=self.reroll).grid(row=0, column=2, padx=6)
+        ttk.Label(f3, text="Share code:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.code_var = tk.StringVar()
+        ttk.Entry(f3, textvariable=self.code_var, width=34).grid(row=1, column=1, columnspan=2,
+                                                                  sticky="w", pady=(6, 0))
+        ttk.Button(f3, text="Copy", command=self.copy_code).grid(row=1, column=3, padx=(6, 0), pady=(6, 0))
+        ttk.Button(f3, text="Use pasted code", command=self.apply_code).grid(row=1, column=4, padx=(6, 0), pady=(6, 0))
+        ttk.Label(f3, text="Same share code + same base ROM = identical ROM for everyone.",
+                  foreground="#666").grid(row=2, column=0, columnspan=5, sticky="w", pady=(4, 0))
+
+        # 4. Output
+        f4 = ttk.LabelFrame(main, text="4. Save randomized ROM as", padding=8)
+        f4.grid(row=3, column=0, sticky="ew", **pad)
+        self.out_var = tk.StringVar()
+        ttk.Entry(f4, textvariable=self.out_var, width=52).grid(row=0, column=0)
+        ttk.Button(f4, text="Browse...", command=self.pick_output).grid(row=0, column=1, padx=(6, 0))
+        self.log_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(f4, text="Also save a spoiler log (starters, TMs, every route)",
+                        variable=self.log_var).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        # Go
+        bottom = ttk.Frame(main)
+        bottom.grid(row=4, column=0, sticky="ew", **pad)
+        self.go = ttk.Button(bottom, text="Randomize!", command=self.start)
+        self.go.grid(row=0, column=0, sticky="w")
+        self.bar = ttk.Progressbar(bottom, mode="determinate", length=320, value=0)
+        self.bar.grid(row=0, column=1, padx=10)
+        self.status = ttk.Label(main, text="Ready.", foreground="#333")
+        self.status.grid(row=5, column=0, sticky="w", padx=10)
+
+        self.update_code()
+        root.after(100, self.poll)
+
+    # ---- helpers ----
+    def settings(self):
+        seed = int(self.seed_var.get().strip())
+        kw = {k: v.get() for k, v in self.opt.items()}
+        return Settings(seed=seed, starters_any=self.any_starters.get(), **kw)
+
+    def update_code(self):
+        try:
+            self.code_var.set(self.settings().to_code(self.rom_crc))
+        except ValueError:
+            self.code_var.set("(seed must be a number)")
+
+    def reroll(self):
+        self.seed_var.set(str(new_seed()))
+        self.update_code()
+
+    def copy_code(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.code_var.get())
+        self.status.config(text="Share code copied to clipboard.")
+
+    def apply_code(self):
+        try:
+            s, crc = Settings.from_code(self.code_var.get())
+        except ValueError as e:
+            messagebox.showerror("Share code", str(e))
+            return
+        self.seed_var.set(str(s.seed))
+        for k in self.opt:
+            self.opt[k].set(getattr(s, k))
+        self.any_starters.set(s.starters_any)
+        if crc is not None and self.rom_crc is not None and crc != self.rom_crc:
+            messagebox.showwarning(
+                "Different base ROM",
+                "This code was made from a different Boundless Black 2 file than yours "
+                f"(theirs {crc:08X}, yours {self.rom_crc:08X}).\n\nYour randomized ROM "
+                "will NOT match theirs. Make sure everyone uses the same patched ROM "
+                "(same hack version).")
+        self.update_code()
+        self.status.config(text="Share code applied.")
+
+    def pick_input(self):
+        p = filedialog.askopenfilename(title="Choose your Boundless Black 2 ROM",
+                                       filetypes=[("NDS ROM", "*.nds"), ("All files", "*.*")])
+        if not p:
+            return
+        self.in_var.set(p)
+        root, _ = os.path.splitext(p)
+        if not self.out_var.get():
+            self.out_var.set(root + " (randomized).nds")
+        self.rom_status.config(text="Checking ROM...", foreground="#555")
+        threading.Thread(target=self._check_rom, args=(p,), daemon=True).start()
+
+    def _check_rom(self, p):
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+            code = data[12:16].decode("latin1")
+            crc = zlib.crc32(data) & 0xFFFFFFFF
+            self.q.put(("romcheck", code, crc))
+        except Exception as e:
+            self.q.put(("romerr", str(e)))
+
+    def pick_output(self):
+        p = filedialog.asksaveasfilename(title="Save randomized ROM as", defaultextension=".nds",
+                                         filetypes=[("NDS ROM", "*.nds")])
+        if p:
+            self.out_var.set(p)
+
+    # ---- run ----
+    def start(self):
+        if self.busy:
+            return
+        inp, out = self.in_var.get().strip(), self.out_var.get().strip()
+        if not inp or not os.path.isfile(inp):
+            messagebox.showerror("No ROM", "Choose your Boundless Black 2 ROM first.")
+            return
+        if not out:
+            messagebox.showerror("No output", "Choose where to save the randomized ROM.")
+            return
+        if os.path.abspath(inp) == os.path.abspath(out):
+            messagebox.showerror("Output", "Save to a different file so your original ROM stays safe.")
+            return
+        try:
+            s = self.settings()
+        except ValueError:
+            messagebox.showerror("Seed", "The seed must be a whole number.")
+            return
+        log = os.path.splitext(out)[0] + " - spoiler log.txt" if self.log_var.get() else None
+        self.busy = True
+        self.go.state(["disabled"])
+        self.bar.config(mode="indeterminate")
+        self.bar.start(12)
+        threading.Thread(target=self._work, args=(inp, out, s, log), daemon=True).start()
+
+    def _work(self, inp, out, s, log):
+        try:
+            res = randomize_file(inp, out, s, log, progress=lambda m: self.q.put(("status", m)))
+            self.q.put(("done", out, res, log))
+        except Exception as e:
+            self.q.put(("error", f"{e}\n\n{traceback.format_exc(limit=3)}"))
+
+    def poll(self):
+        try:
+            while True:
+                msg = self.q.get_nowait()
+                kind = msg[0]
+                if kind == "status":
+                    self.status.config(text=msg[1])
+                elif kind == "romcheck":
+                    _, code, crc = msg
+                    if code == GAMECODE:
+                        self.rom_crc = crc
+                        self.rom_status.config(text=f"OK - Boundless Black 2 detected (fingerprint {crc:08X})",
+                                               foreground="#1a7f37")
+                    else:
+                        self.rom_crc = None
+                        self.rom_status.config(text=f"Not Boundless Black 2 (game code {code!r}). "
+                                                    "Patch your Black 2 ROM with the hack first.",
+                                               foreground="#b42318")
+                    self.update_code()
+                elif kind == "romerr":
+                    self.rom_status.config(text=f"Can't read file: {msg[1]}", foreground="#b42318")
+                elif kind in ("done", "error"):
+                    self.busy = False
+                    self.go.state(["!disabled"])
+                    self.bar.stop()
+                    self.bar.config(mode="determinate", value=100 if kind == "done" else 0)
+                    if kind == "done":
+                        _, out, res, log = msg
+                        self.code_var.set(res["code"])
+                        self.status.config(text="Done!")
+                        extra = f"\nSpoiler log: {log}" if log else ""
+                        messagebox.showinfo(
+                            "Randomized!",
+                            f"Saved: {out}{extra}\n\n"
+                            f"Share code (send this to your friends):\n{res['code']}\n\n"
+                            f"ROM fingerprint: {res['output_crc']:08X}\n"
+                            "Everyone's fingerprint should match if you're playing together.\n\n"
+                            "Open the new .nds in melonDS and start a NEW game.")
+                    else:
+                        self.status.config(text="Failed.")
+                        messagebox.showerror("Something went wrong", msg[1])
+        except queue.Empty:
+            pass
+        self.root.after(100, self.poll)
+
+
+def main():
+    # Command-line mode for the packaged exe: BB2-Randomizer.exe --cli in.nds out.nds ...
+    if len(sys.argv) > 1 and sys.argv[1] == "--cli":
+        from .cli import main as cli_main
+        sys.exit(cli_main(sys.argv[2:]))
+    if sys.platform == "win32":  # crisp text on high-DPI screens
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    root = tk.Tk()
+    try:
+        ttk.Style().theme_use("vista")
+    except tk.TclError:
+        pass
+    app = App(root)
+    if "--screenshot" in sys.argv:  # dev aid: render the window to a PNG and exit
+        out = sys.argv[sys.argv.index("--screenshot") + 1]
+        root.attributes("-topmost", True)
+        root.lift()
+        def snap():
+            from PIL import ImageGrab
+            root.update()
+            x, y = root.winfo_rootx(), root.winfo_rooty()
+            ImageGrab.grab((x, y, x + root.winfo_width(), y + root.winfo_height())).save(out)
+            root.destroy()
+        root.after(1500, snap)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

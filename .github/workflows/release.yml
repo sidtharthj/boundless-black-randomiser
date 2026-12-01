@@ -1,0 +1,41 @@
+# Builds BB2-Randomizer.exe on every version tag (v*) and attaches it to a
+# GitHub Release, so players can download it without installing Python.
+name: Build Windows exe
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build exe
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          python -m PyInstaller --noconfirm --onefile --windowed --name BB2-Randomizer --exclude-module PIL BB2-Randomizer.pyw
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BB2-Randomizer
+          path: dist/BB2-Randomizer.exe
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/BB2-Randomizer.exe
+          body: |
+            **Download `BB2-Randomizer.exe` below and double-click it.**
+            You need your own patched Boundless Black 2 v1.0.8 ROM. See the README for the full guide.

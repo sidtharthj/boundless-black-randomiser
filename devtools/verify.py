@@ -1,0 +1,191 @@
+"""
+Structural verification of a randomized ROM against its base ROM.
+
+  python devtools/verify.py <base.nds> <randomized.nds> <share-code>
+
+Checks header, filesystem integrity, and that every pass changed exactly what
+it should (and nothing else). Exits non-zero on any failure.
+"""
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from bb2rando import lz                                      # noqa: E402
+from bb2rando.rom import Rom, crc16                         # noqa: E402
+from bb2rando.randomizer import (                            # noqa: E402
+    Randomizer, Settings, PATH_PERSONAL, PATH_WILD, PATH_TRAINERS, PATH_TRPARTY,
+    PATH_SCRIPTS, PATH_STARTER_GFX, PATH_MOVEDATA, OFF_ABILITIES, OFF_TM_COMPAT,
+    TM_COUNT, WILD_SEASON_LEN, WILD_SLOT_AMOUNTS, STARTER_CRY_OVERLAY,
+    STARTER_CRY_PREFIX, TM_ITEM_IDS, HM_ITEM_IDS, ITEM_PAL_PREFIX, GAMECODE)
+
+fails = []
+
+
+def check(cond, msg):
+    print(("  PASS  " if cond else "  FAIL  ") + msg)
+    if not cond:
+        fails.append(msg)
+
+
+def main(base_p, out_p, code):
+    s, _ = Settings.from_code(code)
+    base, out = Rom(base_p), Rom(out_p)
+    rb, ro = Randomizer(base, s), Randomizer(out, s)
+    valid = set(rb.valid_species())
+    B, O = base.buf, out.buf
+
+    print("[header / filesystem]")
+    check(out.gamecode == GAMECODE, "game code is IMWE")
+    check(struct.unpack_from("<H", O, 0x15E)[0] == crc16(O[:0x15E]), "header CRC16 valid")
+    check(len(O) == len(B), "ROM image size unchanged")
+    ranges = sorted((st, en, fid) for fid, (st, en) in enumerate(out.fat) if en > st)
+    check(all(en <= len(O) for _, en, _ in ranges), "all files inside the ROM")
+    overlaps = [(a, b) for a, b in zip(ranges, ranges[1:]) if b[0] < a[1]]
+    check(not overlaps, f"no overlapping files ({len(overlaps)} overlaps)")
+    a9o, _, _, a9s = struct.unpack_from("<IIII", O, 0x20)
+    check(all(not (st < a9o + a9s and a9o < en) for st, en, _ in ranges), "arm9 doesn't overlap any file")
+
+    expected_changed = {base.paths[p] for p in (PATH_PERSONAL, PATH_WILD, PATH_TRPARTY,
+                                                PATH_SCRIPTS, PATH_STARTER_GFX)}
+    tbl, size = struct.unpack_from("<II", O, 0x50)
+    for i in range(size // 32):
+        e = struct.unpack_from("<8I", O, tbl + i * 32)
+        if e[0] == STARTER_CRY_OVERLAY:
+            expected_changed.add(e[6])
+    unexpected = [fid for fid in range(len(base.fat))
+                  if fid not in expected_changed and base.read_file(fid) != out.read_file(fid)]
+    check(not unexpected, f"no unexpected files modified ({unexpected[:5]})")
+
+    pb, po = base.narc(PATH_PERSONAL), out.narc(PATH_PERSONAL)
+    if s.abilities or s.tm_compat:
+        print("[personal data]")
+        pool = {B[pb.abs_range(i)[0] + o] for i in range(1, pb.count()) for o in OFF_ABILITIES} - {0}
+        bad_other = bad_abil = bad_tm = 0
+        tm_mask = (1 << TM_COUNT) - 1
+        for i in range(1, pb.count()):
+            sb, eb = pb.abs_range(i)
+            so, eo = po.abs_range(i)
+            a, b = bytearray(B[sb:eb]), bytearray(O[so:eo])
+            for o in OFF_ABILITIES:
+                if (a[o] == 0) != (b[o] == 0) or (b[o] and b[o] not in pool):
+                    bad_abil += 1
+                a[o] = b[o] = 0
+            ta = int.from_bytes(a[OFF_TM_COMPAT:OFF_TM_COMPAT + 13], "little")
+            tb = int.from_bytes(b[OFF_TM_COMPAT:OFF_TM_COMPAT + 13], "little")
+            if (ta & ~tm_mask) != (tb & ~tm_mask) or bin(ta & tm_mask).count("1") != bin(tb & tm_mask).count("1"):
+                bad_tm += 1
+            a[OFF_TM_COMPAT:OFF_TM_COMPAT + 13] = b[OFF_TM_COMPAT:OFF_TM_COMPAT + 13] = bytes(13)
+            if a != b:
+                bad_other += 1
+        check(bad_abil == 0, f"abilities valid, empty slots kept ({bad_abil} bad)")
+        check(bad_tm == 0, f"HM bits kept + TM counts preserved ({bad_tm} bad)")
+        check(bad_other == 0, f"stats/types/etc untouched ({bad_other} entries differ)")
+
+    if s.tm_moves:
+        print("[TMs]")
+        tms_b, hms_b = rb.read_tms()
+        tms, hms = ro.read_tms()
+        names = ro.move_names()
+        check(hms == hms_b, "HMs unchanged")
+        check(len(set(tms)) == TM_COUNT, "95 distinct TM moves")
+        check(all(names[m].strip() not in ("", "-----") for m in tms), "all TM moves are real moves")
+        check(not set(tms) & set(hms), "no TM duplicates an HM")
+        arm9 = out.arm9()
+        mp = arm9.find(bytes.fromhex("2106C0DE")) - 0x1C
+        check(struct.unpack_from("<I", arm9, mp + 0x14)[0] == 0, "arm9 marked uncompressed")
+        p0, p1 = base.arm9().find(ITEM_PAL_PREFIX), arm9.find(ITEM_PAL_PREFIX)
+        pals = {struct.unpack_from("<H", base.arm9(), p0 + it * 4 + 2)[0] for it in TM_ITEM_IDS + HM_ITEM_IDS}
+        check(all(struct.unpack_from("<H", arm9, p1 + it * 4 + 2)[0] in pals for it in TM_ITEM_IDS),
+              "TM disc palettes are valid palettes")
+
+    if s.wild:
+        print("[wild]")
+        eb, eo = base.narc(PATH_WILD), out.narc(PATH_WILD)
+        bad = lvl = rate = seasons = total = 0
+        for i in range(eb.count()):
+            sb, _ = eb.abs_range(i)
+            so, _ = eo.abs_range(i)
+            if B[sb:sb + 7] != O[so:so + 7]:
+                rate += 1
+            o = 8
+            for ti, amt in enumerate(WILD_SLOT_AMOUNTS):
+                if O[so + ti]:
+                    for k in range(amt):
+                        x = o + k * 4
+                        total += 1
+                        if (struct.unpack_from("<H", O, so + x)[0] & 0x7FF) not in valid:
+                            bad += 1
+                        if B[sb + x + 2:sb + x + 4] != O[so + x + 2:so + x + 4]:
+                            lvl += 1
+                o += amt * 4
+            n = eo.size(i) // WILD_SEASON_LEN
+            if any(O[so:so + WILD_SEASON_LEN] != O[so + k * WILD_SEASON_LEN:so + (k + 1) * WILD_SEASON_LEN]
+                   for k in range(1, n)):
+                seasons += 1
+        check(total > 5000 and bad == 0, f"{total} active slots (season 1), all real species ({bad} bad)")
+        check(lvl == 0 and rate == 0, f"levels & rates kept ({lvl} level, {rate} rate diffs)")
+        check(seasons == 0, "seasons unified")
+
+    if s.starters:
+        print("[starters]")
+        offs = ro._starter_offsets()
+        words = [[struct.unpack_from("<H", O, x)[0] for x in g] for g in offs]
+        st = [g[0] for g in words]
+        check(all(len(set(g)) == 1 for g in words), "each starter written consistently (3 places each)")
+        check(len(set(st)) == 3 and all(x in valid for x in st), f"3 distinct real starters: {[ro.sname(x) for x in st]}")
+        ov = out.overlay(STARTER_CRY_OVERLAY)
+        p = ov.find(STARTER_CRY_PREFIX) + len(STARTER_CRY_PREFIX)
+        check([struct.unpack_from("<H", ov, p + k * 2)[0] for k in range(3)] == st, "starter cries match")
+        for i in range(size // 32):
+            e = struct.unpack_from("<8I", O, tbl + i * 32)
+            if e[0] == STARTER_CRY_OVERLAY:
+                check(not (e[7] >> 24) & 1 and len(out.read_file(e[6])) == e[2],
+                      "cry overlay stored uncompressed at full RAM size")
+        g = out.narc(PATH_STARTER_GFX)
+        check(g.count() == base.narc(PATH_STARTER_GFX).count(), "starter graphics archive intact")
+        check(all(g.read(k * 2)[:4] == b"RLCN" and len(g.read(12 + k)) == 4656 for k in range(3)),
+              "starter sprites/palettes in place")
+
+    if s.trainers:
+        print("[trainers]")
+        tdb, tpb, tpo = base.narc(PATH_TRAINERS), base.narc(PATH_TRPARTY), out.narc(PATH_TRPARTY)
+        bad = other = moves = total = 0
+        for i in range(1, tdb.count()):
+            td = tdb.read(i)
+            if len(td) < 4:
+                continue
+            fl, num = td[0], td[3]
+            it, mv = bool(fl & 2), bool(fl & 1)
+            entry = 8 + (2 if it else 0) + (8 if mv else 0)
+            sb, eb_ = tpb.abs_range(i)
+            so, _ = tpo.abs_range(i)
+            for k in range(num):
+                x = k * entry
+                if x + entry > eb_ - sb:
+                    break
+                total += 1
+                sp = struct.unpack_from("<H", O, so + x + 4)[0]
+                if sp not in valid:
+                    bad += 1
+                a, b = bytearray(B[sb + x:sb + x + entry]), bytearray(O[so + x:so + x + entry])
+                a[4:8] = b[4:8] = bytes(4)
+                if mv:
+                    mo = 8 + (2 if it else 0)
+                    lvl = struct.unpack_from("<H", b, 2)[0]
+                    if list(struct.unpack_from("<4H", b, mo)) != ro.moveset_at_level(sp, lvl):
+                        moves += 1
+                    a[mo:mo + 8] = b[mo:mo + 8] = bytes(8)
+                if a != b:
+                    other += 1
+        check(total > 3000 and bad == 0, f"{total} trainer Pokemon, all real species ({bad} bad)")
+        check(moves == 0, f"scripted movesets = natural moveset ({moves} bad)")
+        check(other == 0, f"levels/IVs/items/abilities kept ({other} bad)")
+
+    print()
+    print("ALL CHECKS PASSED" if not fails else f"{len(fails)} CHECK(S) FAILED")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:4]))

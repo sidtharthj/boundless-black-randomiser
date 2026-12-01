@@ -9,8 +9,9 @@
 *.dsv
 *.sav.*
 
-# === Generated output ROMs ===
+# === Generated output ROMs / logs ===
 /out/
+*spoiler log*.txt
 
 # === Downloaded tools & emulators (not source) ===
 /tools/
@@ -21,6 +22,11 @@ BB2 rom/
 # === Extracted ROM filesystems (derived from copyrighted ROMs) ===
 extract/
 **/extract/
+
+# === Build output (exe is published via GitHub Releases) ===
+/build/
+/dist/
+*.spec
 
 # === Python ===
 __pycache__/
