@@ -23,6 +23,11 @@ BB2 rom/
 extract/
 **/extract/
 
+# === Soul Link tracker runtime data (your run + data derived from your ROM) ===
+tracker/data/state*.json
+tracker/data/gamedata_*.json
+tracker/data/host.json
+
 # === Build output (exe is published via GitHub Releases) ===
 /build/
 /dist/

@@ -89,6 +89,52 @@ Classic Soul Link rules: each route's first encounter is linked across all playe
 linked Pokémon faints, its partners are gone too. Wild encounters use the same table in
 every season, so a route never changes under you mid-run.
 
+### Soul Link tracker (one person hosts, everyone uses a link)
+
+A shared web page for your run. Each player uploads their `.sav`, and the page shows:
+
+- **Everyone's party**: sprites, levels and HP, with a red warning when someone is **over
+  the level cap** for their badge count. The caps are Boundless Black 2's Normal-mode
+  caps (15 → 21 → 28 → 34 → 38 → 45 → 53 → 58 → 74) and can be edited in Settings.
+- **The route board**: every encounter location in story order, with each player's catch
+  there **linked** across all of you. Turn on *Show routes nobody has used yet* to see
+  which routes are still open, and turn on *possible encounters* in Settings to see each
+  route's randomized Pokémon.
+- **Deaths**: put a dead Pokémon in a box named **GRAVE** (the name can be changed in
+  Settings), release it, or click it and choose *Mark dead*. Its whole link dies and its
+  partners get flagged: *"Its link from Route 19 is dead. Release it or box it for good."*
+- **Rule checks**: linked partners must be in the party together, and a route that
+  someone failed fails for everyone. There are optional **type clause** and **dupes
+  clause** checks.
+- **Run number** with a *Past runs* history, a death counter, an activity feed, and
+  **browser notifications** when a linked Pokémon dies.
+
+**Hosting it (the host needs Python 3):**
+
+1. Double-click **`Start Tracker.bat`**. The first time, it asks you to pick the
+   **randomized ROM everyone is playing** and a **room password**, then remembers both.
+   It prints `Soul Link tracker running: http://localhost:8765`.
+2. In **VS Code or Antigravity**, open the **Ports** panel, click **Forward a Port**, and
+   enter **8765**. Right-click the port, choose **Port Visibility → Public**, and copy the
+   forwarded address.
+3. Send that link and the room password to your friends. They just open it in a browser.
+   The first visit shows a "developer tunnel" notice, which they click through.
+4. Keep your PC and the tracker running while you play. The link may change between
+   sessions, so resend it if it does.
+
+**Playing with it:** save in-game, then click **⬆ Upload .sav** on your card. melonDS keeps
+the `.sav` next to the ROM, with the same name. Upload after each session, or after
+anything important happens.
+
+- If your first encounter on a route **ran away, fainted or was missed**, click your
+  empty cell on that route and choose *Mark encounter missed*. That fails the route for
+  everyone, as Soul Link rules require.
+- If you caught two Pokémon on one route (e.g. a gift), click the cell to choose which one
+  counts.
+
+The tracker reads only what's in your save. It sees what you **caught** and where, but not
+what fled, so missed encounters need that one click.
+
 ## 5. What gets randomized
 
 | Option | What it does |
@@ -173,6 +219,7 @@ the others.
 ```
 BB2-Randomizer.pyw     GUI entry point (double-click; also the exe entry)
 Start Randomizer.bat   Windows launcher for the Python route
+Start Tracker.bat      starts the Soul Link tracker (host)
 bb2rando/
   gui.py               tkinter app
   cli.py               command line
@@ -182,8 +229,16 @@ bb2rando/
   narc.py              NARC archive parse + build
   lz.py                LZ10 / LZ11 / BLZ (backward LZ) decompression
   gen5text.py          Gen 5 text decoder (species / move names)
+tracker/               Soul Link tracker (Python standard library only)
+  server.py            HTTP server + JSON API, optional room password
+  soullink.py          rules engine: encounters per route, links, deaths, checks, runs
+  savefile.py          Black 2 / BB2 save reader (decrypts party + boxes, badges, location)
+  gamedata.py          species / routes / encounter tables read from the randomized ROM
+  static/              the web page (HTML/CSS/JS, no build step)
+  data/natdex.json     National Dex names, used for sprite images
 devtools/
   verify.py            checks a randomized ROM against its base ROM
+  tracker_selftest.py  scenario test for the Soul Link rules engine
   spoof_gamecode.py    (historical) gamecode-swap experiment
 .github/workflows/release.yml   builds the exe and publishes a Release on tags v*
 ```

@@ -88,13 +88,21 @@ def decrypt_pokemon(raw):
     return bytes(raw[:8]) + body + extra, ok
 
 
+# Gen 5's font stores the gender symbols as enclosed-number code points
+GEN5_GLYPHS = {0x246D: "♂", 0x246E: "♀"}
+
+
+def fix_glyphs(s):
+    return "".join(GEN5_GLYPHS.get(ord(c), c) for c in s)
+
+
 def read_string(b):
     out = []
     for i in range(0, len(b) - 1, 2):
         c = struct.unpack_from("<H", b, i)[0]
         if c in (0xFFFF, 0x0000):
             break
-        out.append(chr(c) if c < 0xD800 else "?")
+        out.append(GEN5_GLYPHS.get(c) or (chr(c) if c < 0xD800 else "?"))
     return "".join(out)
 
 
@@ -131,10 +139,32 @@ def parse_pokemon(raw, growth_of=None):
     return mon
 
 
+def _crc16_ccitt(b):
+    c = 0xFFFF
+    for x in b:
+        c ^= x << 8
+        for _ in range(8):
+            c = ((c << 1) ^ 0x1021) & 0xFFFF if c & 0x8000 else (c << 1) & 0xFFFF
+    return c
+
+
+# (block offset, length, where its CRC16 is stored) for the blocks we read
+BLOCK_PARTY = (OFF_PARTY, 0x534, 0x19336)
+BLOCK_TRAINER = (OFF_TRAINER, 0xB0, 0x194B2)
+BLOCK_MISC = (OFF_MISC, 0xF0, 0x211F2)
+
+
+def _block_ok(data, base, block):
+    off, length, crc_at = block
+    return _crc16_ccitt(data[base + off:base + off + length]) == struct.unpack_from("<H", data, base + crc_at)[0]
+
+
 def _plausible(data, base):
-    count = data[base + OFF_PARTY + 4]
-    tid = struct.unpack_from("<H", data, base + OFF_TRAINER + 0x14)[0]
-    return count <= 6 and tid != 0xFFFF and data[base + OFF_TRAINER + 4:base + OFF_TRAINER + 6] != b"\xff\xff"
+    """A partition holds a real game if its party + trainer blocks pass their
+    checksums and a trainer name has been set (a freshly formatted save has none)."""
+    if not (_block_ok(data, base, BLOCK_PARTY) and _block_ok(data, base, BLOCK_TRAINER)):
+        return False
+    return data[base + OFF_PARTY + 4] <= 6 and bool(read_string(data[base + OFF_TRAINER + 4:base + OFF_TRAINER + 0x14]))
 
 
 def parse_save(data, growth_of=None):
@@ -157,7 +187,7 @@ def parse_save(data, growth_of=None):
         "tid": struct.unpack_from("<H", data, tr + 0x14)[0],
         "sid": struct.unpack_from("<H", data, tr + 0x16)[0],
         "playtime": f"{hours}:{data[tr + 0x26]:02d}",
-        "badge_mask": data[base + OFF_MISC + 4],
+        "badge_mask": data[base + OFF_MISC + 4] if _block_ok(data, base, BLOCK_MISC) else 0,
         "zone": struct.unpack_from("<H", data, base + OFF_POSITION + 4)[0],
         "party": [],
         "boxes": [],
