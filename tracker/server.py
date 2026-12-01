@@ -73,6 +73,11 @@ class Tracker:
 def make_handler(tr: Tracker):
     class Handler(BaseHTTPRequestHandler):
         server_version = "SoulLinkTracker/1.0"
+        # HTTP/1.0 (the stdlib default) makes port-forwarding tunnels (VS Code /
+        # dev tunnels) drop the page's fetch() calls while the initial load still
+        # works, so the app renders empty. 1.1 + keep-alive fixes that; every
+        # response below already sends Content-Length, so framing stays correct.
+        protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt, *args):  # quieter console
             if "/api/state" not in (args[0] if args else ""):
@@ -167,6 +172,9 @@ def make_handler(tr: Tracker):
                     return self.settings(req)
                 if url.path == "/api/newrun":
                     tr.change(lambda: soullink.new_run(tr.state, tr.gd, str(req.get("reason", ""))[:200]))
+                    return self.send(200, b'{"ok": true}')
+                if url.path == "/api/reset":
+                    tr.change(lambda: soullink.reset(tr.state))
                     return self.send(200, b'{"ok": true}')
                 return self.error(404, "not found")
             except SaveError as e:

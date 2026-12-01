@@ -21,8 +21,14 @@ from bb2rando.randomizer import (                                       # noqa: 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 CACHE_VERSION = 6
 
-# Level caps (Normal difficulty) by number of Unova badges; no cap after 8.
-DEFAULT_LEVEL_CAPS = [15, 21, 28, 34, 38, 45, 53, 58, 74]
+# Level caps by number of Unova badges; no cap after 8. Each is the strongest
+# Pokemon of the next Gym Leader (Champion Iris after 8 badges), so your team can
+# match the hardest thing it is about to face. These are the Challenge-mode
+# levels; Normal mode is lower from Burgh (badge 2) on: [15, 21, 28, 34, 38, 45,
+# 53, 58, 74]. Source: the Boundless Black 2 official documentation.
+CHALLENGE_LEVEL_CAPS = [15, 21, 29, 35, 40, 47, 57, 61, 78]
+NORMAL_LEVEL_CAPS = [15, 21, 28, 34, 38, 45, 53, 58, 74]
+LEVEL_CAPS = CHALLENGE_LEVEL_CAPS
 
 # Rough Black 2 progression order for the route board; unknown places go last.
 PROGRESSION = [

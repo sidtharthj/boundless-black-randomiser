@@ -95,11 +95,12 @@ A shared web page for your run. It's **spoiler-free**: it never shows which Pok�
 can give you. Everything is read from the `.sav` files you upload:
 
 - **Everyone's party**, with a red warning when a Pokémon is **over the level cap**. The
-  caps are Boundless Black 2's Normal-mode caps (15 → 21 → 28 → 34 → 38 → 45 → 53 → 58 →
-  74, none after the Champion) and are worked out from your badges.
+  caps follow Boundless Black 2's **Challenge mode** (15 → 21 → 29 → 35 → 40 → 47 → 57 → 61
+  → 78, no cap after the Champion): each one is the next Gym Leader's strongest Pokémon,
+  picked from your badge count.
 - **The route board** lists the routes you can **reach at your current progress** (by
-  badge count) that **still need an encounter** from someone. Once all three of you have
-  caught something on a route, or the route has failed, it leaves the board.
+  badge count) that **still need an encounter** from someone. Once everyone has caught
+  something on a route, or the route has failed, it leaves the board.
 - **Click any Pokémon**, in a party or a box, to see **where it was caught** and what it's
   linked to in everyone else's game.
 - **📦 Boxes**: everyone's PC boxes.
@@ -112,6 +113,9 @@ can give you. Everything is read from the `.sav` files you upload:
   someone failed fails for everyone.
 - **Run number** in the top right, next to **⚙ Settings** and **↻ New run**, with a
   *Past runs* history.
+- **Reset** (**⚙ Settings → Danger zone**) puts the run back to #1 and clears every save,
+  link, death and the *Past runs* history, keeping only the player names and death-box
+  name. It's the way back from a test run, since **New run** only ever counts up.
 
 In-game trades don't count as encounters. A traded Pokémon shows in your party but isn't
 linked to anything.
@@ -139,7 +143,8 @@ linked to anything.
 
 **Playing with it:** save in-game, then click **⬆ Upload .sav** on your card. melonDS keeps
 the `.sav` next to the ROM, with the same name. Upload after each session, or after
-anything important happens.
+anything important happens. **Remove save** on a card clears that player's upload if you
+need to start theirs over.
 
 - If your first encounter on a route **ran away, fainted or was missed**, click your
   empty cell on that route and choose *Mark encounter missed*. That fails the route for
@@ -201,6 +206,9 @@ Pokémon that isn't randomized or evolved keeps the hack's hand-picked moves.
   or just use the `.exe`.
 - **Game acts strange**: make sure you started a **new game** on the randomized ROM. Don't
   load a save from a different seed.
+- **Tracker page loads but stays empty and the buttons do nothing**: the forwarded port is
+  **Private**, so the page opens but its data requests are blocked. In the **Ports** tab,
+  set port **8765** to **Port Visibility → Public**, then reload the link.
 
 ---
 

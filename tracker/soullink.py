@@ -87,8 +87,9 @@ def _player_mons(save, gd, graveyard):
 
 
 def _cap(settings, badges):
-    """Boundless Black 2's level caps are fixed by the hack (Normal mode)."""
-    caps = gamedata.DEFAULT_LEVEL_CAPS
+    """Boundless Black 2's level caps, keyed to the next leader's strongest Pokemon
+    (Challenge mode; see gamedata.LEVEL_CAPS). No cap once you have all 8 badges."""
+    caps = gamedata.LEVEL_CAPS
     return caps[badges] if badges < len(caps) else None
 
 
@@ -253,6 +254,18 @@ def new_run(state, gd, reason):
     keep_settings = state["settings"]
     fresh = new_state(len(state["players"]))
     fresh["settings"], fresh["history"], fresh["run"] = keep_settings, state["history"], state["run"] + 1
+    fresh["rev"] = state["rev"] + 1
+    state.clear()
+    state.update(fresh)
+
+
+def reset(state):
+    """Factory reset: back to run #1 with no saves, links, deaths or run history.
+    The configured player names and death-box setting are kept. Useful for undoing
+    test actions (e.g. New run bumping the run number with no way back)."""
+    keep_settings = state["settings"]
+    fresh = new_state(len(state["players"]))
+    fresh["settings"] = keep_settings
     fresh["rev"] = state["rev"] + 1
     state.clear()
     state.update(fresh)

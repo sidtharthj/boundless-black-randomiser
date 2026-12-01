@@ -89,7 +89,8 @@ function renderPlayers() {
       sv ? h("span", { class: "cap", text: p.cap != null ? `Level cap ${p.cap}` : "No level cap" }) : null);
     const up = h("div", { class: "upload" },
       h("label", { class: "btn primary small" }, "⬆ Upload .sav", input),
-      h("span", { class: "uploaded", text: p.uploaded ? `saved ${ago(p.uploaded)}` : "" }));
+      h("span", { class: "uploaded", text: p.uploaded ? `saved ${ago(p.uploaded)}` : "" }),
+      sv ? h("button", { class: "btn ghost small", text: "Remove save", onclick: () => removeSave(i) }) : null);
     let party;
     if (!sv) party = h("div", { class: "nosave", text: "Save in-game, then upload your .sav (melonDS keeps it next to the ROM)." });
     else {
@@ -243,10 +244,15 @@ async function openSettings() {
     if (n < 8) nameList.append(h("input", { type: "text", value: `Player ${n + 1}`, maxlength: 24 })); } });
   const delBtn = h("button", { class: "btn small", text: "− Remove last", onclick: () => {
     const all = nameList.querySelectorAll("input"); if (all.length > 2) all[all.length - 1].remove(); } });
+  const resetBtn = h("button", { class: "btn danger small", text: "↺ Reset tracker",
+    onclick: () => { closeModals(); resetTracker(); } });
   const ok = await modal("Settings", h("div", {},
     nameList, h("div", { class: "row", style: "justify-content:flex-start;margin:6px 0 12px" }, addBtn, delBtn),
     h("div", { class: "field" }, h("label", { text: "Death box name" }), grave,
-      h("div", { class: "hint", text: "Pokémon in a box with this name are dead. A player without a box of that name uses their LAST PC box as their death box." }))),
+      h("div", { class: "hint", text: "Pokémon in a box with this name are dead. A player without a box of that name uses their LAST PC box as their death box." })),
+    h("div", { class: "danger-zone" }, h("label", { text: "Danger zone" }),
+      h("div", { class: "row", style: "justify-content:flex-start" }, resetBtn),
+      h("div", { class: "hint", text: "Resets the run to #1 and clears all saves, links, deaths and run history (player names and the death-box name stay). Use it to undo test runs." }))),
     [["Cancel", "ghost", () => false], ["Save", "primary", () => true]]);
   if (!ok) return;
   try {
@@ -257,6 +263,24 @@ async function openSettings() {
     await refresh(true);
     toast("Settings saved.");
   } catch (e) { toast(e.message, true); }
+}
+
+async function removeSave(p) {
+  const ok = await modal(`Remove ${VIEW.players[p].name}'s save?`, h("div", { class: "field" },
+    h("label", { text: "Clears their uploaded save, party and boxes from the tracker. You can upload again any time." })),
+    [["Cancel", "ghost", () => false], ["Remove save", "danger", () => true]]);
+  if (!ok) return;
+  await doAction(p, { type: "clear" });
+}
+
+async function resetTracker() {
+  const ok = await modal("Reset the tracker?", h("div", { class: "field" },
+    h("label", { text: "Sets the run back to #1 and clears everyone's saves, links, deaths and the Past runs history. "
+      + "Player names and the death-box name are kept. This can't be undone." })),
+    [["Cancel", "ghost", () => false], ["Reset to run #1", "danger", () => true]]);
+  if (!ok) return;
+  try { await post("/api/reset", {}); await refresh(true); toast("Tracker reset — back to run #1."); }
+  catch (e) { toast(e.message, true); }
 }
 
 async function newRun() {
@@ -313,8 +337,28 @@ async function start() {
   setInterval(() => refresh().catch(() => {}), 5000);
 }
 
-$("#btn-boxes").addEventListener("click", openBoxes);
-$("#btn-grave").addEventListener("click", openGraveyard);
-$("#btn-settings").addEventListener("click", openSettings);
-$("#btn-newrun").addEventListener("click", newRun);
-start().catch((e) => toast(`Can't reach the tracker: ${e.message}`, true));
+// Persistent, explain-yourself failure state. A silently empty page (which is
+// what a dropped API call used to look like) is the worst outcome, so say what
+// broke and the most likely fix for a forwarded link.
+function fatal(err) {
+  const tunnel = location.protocol === "https:" && location.hostname !== "localhost";
+  $("#board").replaceChildren(h("tbody", {}, h("tr", {}, h("td", { class: "empty-note" },
+    h("div", {}, h("b", { text: "Can't reach the tracker." })),
+    h("div", { text: `The page loaded but the data requests failed: ${err.message}.` }),
+    tunnel ? h("div", { style: "margin-top:8px" },
+      "Over a forwarded link this usually means the port isn't set to Public, or the tunnel is blocking the app's requests. On the host: set the forwarded port's visibility to Public, then reload this page.")
+      : h("div", { style: "margin-top:8px", text: "Is the tracker server still running on the host?" })))));
+  toast(`Can't reach the tracker: ${err.message}`, true);
+}
+
+// Buttons need the loaded state; before it arrives (or after a failed load) they
+// should say so, not throw into the console where nobody sees it.
+const guard = (fn) => () => {
+  if (!VIEW || !GD) return toast("Still connecting to the tracker — give it a second, or reload.", true);
+  fn();
+};
+$("#btn-boxes").addEventListener("click", guard(openBoxes));
+$("#btn-grave").addEventListener("click", guard(openGraveyard));
+$("#btn-settings").addEventListener("click", guard(openSettings));
+$("#btn-newrun").addEventListener("click", guard(newRun));
+start().catch(fatal);
