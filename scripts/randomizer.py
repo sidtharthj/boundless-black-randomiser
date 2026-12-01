@@ -188,6 +188,46 @@ class Randomizer:
                          f"from {len(pool)} real species "
                          f"(seasons {'unified' if stable_seasons else 'independent'}).")
 
+    WILD_TYPE_NAMES = ["Grass/Cave", "Doubles Grass", "Shaking Spots", "Surfing",
+                       "Surfing Spots", "Fishing", "Fishing Spots"]
+
+    def write_wild_log(self, path):
+        """Dump the (current) wild encounter tables to a readable spoiler file,
+        one block per area (season 0), species shown by name."""
+        enc = self.rom.narc(PATH_WILD)
+        buf = self.rom.buf
+        names = self.species_names()
+        def nm(sp):
+            return names[sp] if 0 <= sp < len(names) and names[sp].strip() else f"#{sp}"
+        lines = ["Boundless Black 2 - wild encounter tables (randomized)\n"]
+        for i in range(enc.count()):
+            base, _ = enc.abs_range(i)
+            if enc.size(i) < WILD_SEASON_LEN:
+                continue
+            block = []
+            o = base + 8
+            for ti, amt in enumerate(WILD_SLOT_AMOUNTS):
+                rate = buf[base + ti]
+                if rate != 0:
+                    seen = {}
+                    for s in range(amt):
+                        so = o + s * 4
+                        sp = struct.unpack_from("<H", buf, so)[0] & 0x7FF
+                        lo, hi = buf[so + 2], buf[so + 3]
+                        key = (sp, lo, hi)
+                        seen[key] = None
+                    mons = ", ".join(f"{nm(sp)} L{lo}-{hi}" if lo != hi else f"{nm(sp)} L{lo}"
+                                     for (sp, lo, hi) in seen)
+                    block.append(f"    {self.WILD_TYPE_NAMES[ti]} (rate {rate}): {mons}")
+                o += amt * 4
+            if block:
+                lines.append(f"Area file #{i}")
+                lines.extend(block)
+                lines.append("")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        self.log.append(f"Wrote encounter spoiler log: {path}")
+
     def _randomize_wild_block(self, buf, boff, pool):
         o = boff + 8
         for ti, amt in enumerate(WILD_SLOT_AMOUNTS):
@@ -206,6 +246,8 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--abilities", action="store_true")
     ap.add_argument("--wild", action="store_true")
+    ap.add_argument("--log", metavar="PATH", default=None,
+                    help="write a readable wild-encounter spoiler log")
     args = ap.parse_args()
 
     seed = args.seed if args.seed is not None else random.randrange(2**31)
@@ -219,6 +261,8 @@ def main():
         r.randomize_abilities()
     if args.wild:
         r.randomize_wild_encounters()
+    if args.log:
+        r.write_wild_log(args.log)
 
     rom.save(args.out)
     print(f"Seed: {seed}")
