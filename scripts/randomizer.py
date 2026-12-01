@@ -157,6 +157,40 @@ class Randomizer:
         self.log.append(f"Abilities: {n-1} species, pool of {len(pool)} abilities, "
                          f"{changed} ability slots randomized.")
 
+    # ---- trainers ----
+    def randomize_trainers(self):
+        """Randomize every trainer Pokemon's species in place (offset +4 of each
+        team entry), zeroing its forme. Levels, IVs, ability slot, held items and
+        custom moves are preserved; trainers without custom moves get the new
+        species' natural level-up moves automatically."""
+        tdata = self.rom.narc(PATH_TRAINERS)   # /a/0/9/1, 20 bytes each
+        tpoke = self.rom.narc(PATH_TRPARTY)    # /a/0/9/2, variable
+        buf = self.rom.buf
+        pool = self.valid_species()
+        trainers = changed = 0
+        for i in range(1, tdata.count()):
+            td = tdata.read(i)
+            if len(td) < 4:
+                continue
+            flags = td[0]
+            num = td[3]
+            entry = 8 + (2 if (flags & 0x02) else 0) + (8 if (flags & 0x01) else 0)
+            pbase, pend = tpoke.abs_range(i)
+            off = pbase
+            for _ in range(num):
+                if off + 8 > pend:
+                    break  # safety: malformed/short entry
+                sp = self.rng.choice(pool)
+                buf[off + 4] = sp & 0xFF
+                buf[off + 5] = (sp >> 8) & 0xFF
+                buf[off + 6] = 0  # forme low
+                buf[off + 7] = 0  # forme high
+                changed += 1
+                off += entry
+            trainers += 1
+        self.log.append(f"Trainers: {trainers} trainers, {changed} team members "
+                        f"randomized from {len(pool)} species.")
+
     # ---- wild encounters ----
     def randomize_wild_encounters(self, stable_seasons=True):
         """Randomize every active encounter slot to a random species (1..1025),
@@ -246,6 +280,7 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--abilities", action="store_true")
     ap.add_argument("--wild", action="store_true")
+    ap.add_argument("--trainers", action="store_true")
     ap.add_argument("--log", metavar="PATH", default=None,
                     help="write a readable wild-encounter spoiler log")
     args = ap.parse_args()
@@ -261,6 +296,8 @@ def main():
         r.randomize_abilities()
     if args.wild:
         r.randomize_wild_encounters()
+    if args.trainers:
+        r.randomize_trainers()
     if args.log:
         r.write_wild_log(args.log)
 
