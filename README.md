@@ -218,3 +218,5 @@ GitHub Actions builds `BB2-Randomizer.exe` and attaches it to the release.
 - This project is licensed under the **GNU GPL v3.0** (see `LICENSE`).
 - Pokémon is © Nintendo / Game Freak / The Pokémon Company. No ROMs or game data are
   distributed here.
+
+This project was created with the help of Claude.
