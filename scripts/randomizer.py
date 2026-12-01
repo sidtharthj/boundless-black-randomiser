@@ -18,6 +18,7 @@ def _load(name, path):
 _here = os.path.dirname(os.path.abspath(__file__))
 nds = _load("nds", os.path.join(_here, "nds.py"))
 narc = _load("narc", os.path.join(_here, "narc.py"))
+gen5text = _load("gen5text", os.path.join(_here, "gen5text.py"))
 
 # --- BW2 data file paths ---
 PATH_PERSONAL = "/a/0/1/6"
@@ -27,6 +28,29 @@ PATH_MOVEDATA = "/a/0/2/1"
 PATH_TRAINERS = "/a/0/9/1"
 PATH_TRPARTY  = "/a/0/9/2"
 PATH_WILD     = "/a/1/2/7"   # BW2 WildPokemon (a/1/2/6 is MapFiles in BW2!)
+PATH_TEXT     = "/a/0/0/2"   # TextStrings NARC (holds the species-name bank)
+
+# Species indices 650..709 in this hack are Pokestar Studios opponents/props,
+# Eggs, and empty placeholders — NOT real Pokemon. We exclude them by NAME so
+# the filter stays correct even if a future hack version shifts the indices.
+_PROP_NAMES = {
+    "egg", "bad egg", "ufo", "ufo 2", "brycen-man", "mt", "mt2", "transport",
+    "giant ?", "giant ? 2", "humanoid", "monster", "f-00", "f-002", "spirit",
+    "white door", "black door", "black belt", "smeargle 2",
+}
+
+def _is_real_species_name(nm: str) -> bool:
+    nm = nm.strip()
+    if not nm:
+        return False
+    low = nm.lower()
+    # 'prop ...' and 'giant ...' prefixes cover the remaining Pokestar entries
+    # (incl. 'Giant <glyph>'). We deliberately do NOT filter on digits or glyph
+    # ranges: real names use both (Porygon2; Nidoran's gender symbols decode
+    # into Gen5's enclosed-glyph font block).
+    if low in _PROP_NAMES or low.startswith("prop ") or low.startswith("giant "):
+        return False
+    return True
 
 # BW2 wild-encounter layout: a season block is 232 bytes:
 #   [0..6] encounter rate per type, [7] pad, then 56 slots x 4 bytes.
@@ -71,6 +95,42 @@ class Randomizer:
         self.rom = rom
         self.rng = rng
         self.log = []
+        self._names = None
+        self._valid = None
+
+    # ---- species name table / valid-species list ----
+    def species_names(self):
+        """Locate and decode the full species-name bank in the TextStrings NARC.
+        Found by content (anchor names at fixed indices) so it survives the
+        hack's bank-index shifts."""
+        if self._names is not None:
+            return self._names
+        text = self.rom.narc(PATH_TEXT)
+        best = None
+        for f in range(text.count()):
+            try:
+                names = gen5text.read_texts(text.read(f))
+            except Exception:
+                continue
+            if (len(names) > 700
+                    and names[1].strip().lower() == "bulbasaur"
+                    and names[4].strip().lower() == "charmander"):
+                if best is None or len(names) > len(best):
+                    best = names
+        if best is None:
+            raise RuntimeError("could not locate species-name bank")
+        self._names = best
+        return best
+
+    def valid_species(self):
+        """List of species indices that are real, catchable Pokemon (excludes
+        Pokestar props, Eggs, and empty placeholders)."""
+        if self._valid is not None:
+            return self._valid
+        names = self.species_names()
+        self._valid = [i for i in range(1, len(names))
+                       if _is_real_species_name(names[i])]
+        return self._valid
 
     # ---- abilities ----
     def randomize_abilities(self):
@@ -105,7 +165,7 @@ class Randomizer:
         same table regardless of in-game season)."""
         enc = self.rom.narc(PATH_WILD)
         buf = self.rom.buf
-        pool = list(range(1, NATIONAL_DEX_MAX + 1))
+        pool = self.valid_species()   # real species only (no Pokestar props)
         areas = slots_done = 0
         for i in range(enc.count()):
             base, _ = enc.abs_range(i)
@@ -125,6 +185,7 @@ class Randomizer:
                     self._randomize_wild_block(buf, base + b * WILD_SEASON_LEN, pool)
             areas += 1
         self.log.append(f"Wild encounters: {areas} area files randomized "
+                         f"from {len(pool)} real species "
                          f"(seasons {'unified' if stable_seasons else 'independent'}).")
 
     def _randomize_wild_block(self, buf, boff, pool):
