@@ -19,7 +19,8 @@ from bb2rando.randomizer import (                            # noqa: E402
     TM_COUNT, WILD_SEASON_LEN, WILD_SLOT_AMOUNTS, STARTER_CRY_OVERLAY,
     STARTER_CRY_PREFIX, TM_ITEM_IDS, HM_ITEM_IDS, ITEM_PAL_PREFIX, GAMECODE,
     POWER_TOLERANCE, CLASS_NAMES, PATH_GROTTOS, PATH_TRADES, CATCH_MINIMUMS,
-    TRAINER_LEVEL_PCTS, FORCE_EVOLVE_LEVELS, GROTTO_VERSION_LEN, GROTTO_RARITY_LEN)
+    TRAINER_LEVEL_PCTS, FORCE_EVOLVE_LEVELS, GROTTO_VERSION_LEN, GROTTO_RARITY_LEN,
+    PATH_EVOS, EVO_TRADE, EVO_TRADE_ITEM, EVO_TRADE_SPECIES, EVO_HOLD_ITEM_DAY, EVO_HOLD_ITEM_NIGHT)
 
 fails = []
 _min_d = {}
@@ -69,7 +70,7 @@ def main(base_p, out_p, code):
 
     expected_changed = {base.paths[p] for p in (PATH_PERSONAL, PATH_WILD, PATH_TRPARTY,
                                                 PATH_SCRIPTS, PATH_STARTER_GFX, PATH_GROTTOS,
-                                                PATH_TRADES)}
+                                                PATH_TRADES, PATH_EVOS)}
     tbl, size = struct.unpack_from("<II", O, 0x50)
     check(bytes(O[tbl:tbl + size]) == bytes(B[tbl:tbl + size]),
           "overlay table untouched (starter-selection overlay 316 left vanilla)")
@@ -84,14 +85,20 @@ def main(base_p, out_p, code):
         names = rb.ability_names()
         check(not any(names[x].strip() in ("Wonder Guard", "Power of Alchemy", "Multitype", "Zen Mode")
                       for x in pool), "banned/unimplemented abilities excluded from the pool")
-        bad_other = bad_abil = bad_tm = bad_catch = 0
+        bad_other = bad_abil = bad_tm = bad_catch = bad_keep = 0
         tm_mask = (1 << TM_COUNT) - 1
         cmin = CATCH_MINIMUMS[s.catch_min]
+        keep = rb.signature_ability_entries()
         for i in range(1, pb.count()):
             sb, eb = pb.abs_range(i)
             so, eo = po.abs_range(i)
             a, b = bytearray(B[sb:eb]), bytearray(O[so:eo])
-            if s.abilities:
+            if s.abilities and i in keep:
+                if any(a[o] != b[o] for o in OFF_ABILITIES):
+                    bad_keep += 1
+                for o in OFF_ABILITIES:
+                    a[o] = b[o] = 0
+            elif s.abilities:
                 for o in OFF_ABILITIES:
                     filled_slot2 = (o == OFF_ABILITIES[1] and a[o] == 0 and b[o] == b[OFF_ABILITIES[0]] != 0)
                     if ((a[o] == 0) != (b[o] == 0) and not filled_slot2) or (b[o] and b[o] not in pool):
@@ -114,6 +121,9 @@ def main(base_p, out_p, code):
                 bad_other += 1
         if s.abilities:
             check(bad_abil == 0, f"abilities valid, empty slots kept ({bad_abil} bad)")
+            kept_names = sorted({rb.sname(i) for i in keep if i < len(rb.species_names())} - {""})
+            check(bad_keep == 0 and len(keep) > 5,
+                  f"{len(keep)} signature-ability entries kept theirs ({bad_keep} bad): {', '.join(kept_names)}")
         if s.tm_compat:
             check(bad_tm == 0, f"HM bits kept + TM counts preserved ({bad_tm} bad)")
         if s.catch_min:
@@ -188,6 +198,31 @@ def main(base_p, out_p, code):
         check(g.count() == base.narc(PATH_STARTER_GFX).count(), "starter graphics archive intact")
         check(all(g.read(k * 2)[:4] == b"RLCN" and len(g.read(12 + k)) == 4656 for k in range(3)),
               "starter sprites/palettes in place")
+
+    eb_n, eo_n = base.narc(PATH_EVOS), out.narc(PATH_EVOS)
+    if s.trade_evos:
+        print("[trade evolutions]")
+        left = conv = bad = lost = 0
+        for sp in range(1, eo_n.count()):
+            ob, nb = eb_n.read(sp), eo_n.read(sp)
+            old = [struct.unpack_from("<HHH", ob, k * 6) for k in range(len(ob) // 6)]
+            new = [struct.unpack_from("<HHH", nb, k * 6) for k in range(len(nb) // 6)]
+            left += sum(m in (EVO_TRADE, EVO_TRADE_ITEM, EVO_TRADE_SPECIES) for m, _, _ in new)
+            for (m, p, t) in old:
+                if m == EVO_TRADE_ITEM:
+                    conv += 1
+                    if not ((EVO_HOLD_ITEM_DAY, p, t) in new and (EVO_HOLD_ITEM_NIGHT, p, t) in new):
+                        bad += 1
+                elif m in (EVO_TRADE, EVO_TRADE_SPECIES):
+                    conv += 1
+            # every non-trade evolution must still be there, unchanged
+            lost += sum(1 for x in old if x[0] not in (EVO_TRADE, EVO_TRADE_ITEM, EVO_TRADE_SPECIES, 0)
+                        and x not in new)
+        check(left == 0 and conv >= 26, f"{conv} trade evolutions converted, {left} trade methods left")
+        check(lost == 0, f"all other evolutions unchanged ({lost} lost)")
+        check(bad == 0, f"held-item trades evolve day AND night ({bad} bad)")
+    else:
+        check(all(eb_n.read(sp) == eo_n.read(sp) for sp in range(1, eo_n.count())), "evolutions untouched")
 
     pct = TRAINER_LEVEL_PCTS[s.trainer_level]
     evo_lv = FORCE_EVOLVE_LEVELS[s.force_evolve]

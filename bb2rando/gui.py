@@ -22,7 +22,7 @@ SEED
 The number that drives all the randomness. The same seed with the same options \
 and the same base ROM always makes the exact same game.
 
-SHARE CODE  (e.g. BB2R4-123456789-E7B-52C01A46)
+SHARE CODE  (e.g. BB2R5-123456789-100E7B-52C01A46)
 Your seed + the options you ticked + your base ROM's fingerprint, packed into \
 one line. Paste a friend's code and press "Use pasted code" to copy their exact \
 setup. Everyone should use the same version of this app.
@@ -54,6 +54,7 @@ OPTIONS = [
     ("tm_compat", "TM compatibility", "random who-can-learn-which-TM"),
     ("grottos", "Hidden Grottos", "random Pokemon in every grotto"),
     ("statics", "Static & gift Pokemon", "legendaries, gifts & in-game trades"),
+    ("trade_evos", "No trade evolutions", "evolve by level / holding the item instead"),
 ]
 
 

@@ -25,6 +25,8 @@ def main(argv=None):
     ap.add_argument("--any-starters", action="store_true",
                     help="starters can be any Pokemon (default: unevolved ones that evolve)")
     ap.add_argument("--grottos", action="store_true", help="randomize Hidden Grotto Pokemon")
+    ap.add_argument("--no-trade-evos", dest="trade_evos", action="store_true",
+                    help="trade evolutions happen by level 37 / levelling up holding the item")
     ap.add_argument("--statics", action="store_true",
                     help="randomize static encounters, gift Pokemon and in-game trades")
     ap.add_argument("--catch", choices=["off", "easier", "much-easier", "max"], default="off",
@@ -52,6 +54,7 @@ def main(argv=None):
                      tm_compat=not a.no_tm_compat,
                      power={"off": 0, "strict": 1, "lenient": 2}[a.power],
                      rival_starter=a.rival_starter, grottos=a.grottos, statics=a.statics,
+                     trade_evos=a.trade_evos,
                      catch_min=["off", "easier", "much-easier", "max"].index(a.catch),
                      trainer_level=["0", "10", "20", "30", "50"].index(a.trainer_levels),
                      force_evolve=["off", "30", "35", "40", "45", "50"].index(a.fully_evolved))

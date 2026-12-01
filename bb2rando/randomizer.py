@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields
 from . import gen5text, lz
 from .rom import Rom, RomError
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 GAMECODE = "IMWE"  # Boundless Black 2
 
 # ---------------- data locations (BW2 layout, verified on BB2 v1.0.8) --------
@@ -38,6 +38,12 @@ SCRIPT_BATTLE = re.compile(rb"\x74\x01(..)(..)", re.S)              # wild battl
 SCRIPT_GIFT = re.compile(rb"\x0e\x01(.)\x80(..)(..)(..)", re.S)      # give Pokemon: var, species, forme, level
 SCRIPT_CRY = b"\xab\x00"                                             # play cry: species, 0
 GROTTO_VERSION_LEN, GROTTO_RARITY_LEN = 78, 26
+
+# Evolution methods (Gen 5, confirmed on this hack: Happiny 19/Oval Stone,
+# Gligar 20/Razor Fang, Mantyke 22/Remoraid).
+EVO_LEVEL, EVO_TRADE, EVO_TRADE_ITEM, EVO_TRADE_SPECIES = 4, 5, 6, 7
+EVO_HOLD_ITEM_DAY, EVO_HOLD_ITEM_NIGHT = 19, 20
+TRADE_EVO_LEVEL = 37
 
 CATCH_MINIMUMS = [0, 75, 150, 255]            # off / easier / much easier / max
 CATCH_LABELS = ["Off", "Easier (at least 75)", "Much easier (at least 150)", "Maximum (255)"]
@@ -155,6 +161,7 @@ class Settings:
     catch_min: int = 0           # index into CATCH_MINIMUMS
     trainer_level: int = 0       # index into TRAINER_LEVEL_PCTS
     force_evolve: int = 0        # index into FORCE_EVOLVE_LEVELS
+    trade_evos: bool = False     # trade evolutions happen without trading
 
     _FLAG_ORDER = ("wild", "starters", "starters_any", "trainers",
                    "abilities", "tm_moves", "tm_compat")
@@ -163,13 +170,14 @@ class Settings:
         bits = sum(1 << i for i, n in enumerate(self._FLAG_ORDER) if getattr(self, n))
         return (bits | (self.power << 7) | (int(self.rival_starter) << 9)
                 | (int(self.grottos) << 10) | (int(self.statics) << 11)
-                | (self.catch_min << 12) | (self.trainer_level << 14) | (self.force_evolve << 17))
+                | (self.catch_min << 12) | (self.trainer_level << 14) | (self.force_evolve << 17)
+                | (int(self.trade_evos) << 20))
 
     def to_code(self, rom_crc=None) -> str:
         # The prefix is bumped whenever the code format or output changes
-        # (BB2R4 = v1.3). Older app versions reject it instead of silently
+        # (BB2R5 = v1.4). Older app versions reject it instead of silently
         # building a different game.
-        code = f"BB2R4-{self.seed}-{self.flags():02X}"
+        code = f"BB2R5-{self.seed}-{self.flags():02X}"
         if rom_crc is not None:
             code += f"-{rom_crc:08X}"
         return code
@@ -178,7 +186,7 @@ class Settings:
     def from_code(cls, code: str):
         """Parse a share code (BB2R1/R2 from older versions are read with today's
         fixes applied). Returns (Settings, rom_crc_or_None)."""
-        m = re.fullmatch(r"\s*BB2R([1234])-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
+        m = re.fullmatch(r"\s*BB2R([1-5])-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
         if not m:
             raise ValueError("That doesn't look like a BB2 randomizer share code.")
         s = cls(seed=int(m.group(2)))
@@ -196,6 +204,8 @@ class Settings:
             s.force_evolve = (fl >> 17) & 7
             if s.trainer_level >= len(TRAINER_LEVEL_PCTS) or s.force_evolve >= len(FORCE_EVOLVE_LEVELS):
                 raise ValueError("Share code has an unknown difficulty setting.")
+        if ver >= 5:
+            s.trade_evos = bool(fl & (1 << 20))
         if s.power not in (POWER_OFF, POWER_STRICT, POWER_LENIENT):
             raise ValueError("Share code has an unknown power-scaling setting.")
         crc = int(m.group(4), 16) if m.group(4) else None
@@ -389,13 +399,35 @@ class Randomizer:
         banned = {i for i, n in enumerate(names) if _norm(n) in banned_norm}
         return sorted(pool - banned)
 
+    def signature_ability_entries(self):
+        """Personal entries (species and forms) whose own abilities include a
+        banned signature/form-change ability, e.g. Aegislash (Stance Change),
+        Darmanitan (Zen Mode), Shedinja (Wonder Guard). They keep their
+        abilities, since they're useless (or can't change form) without them."""
+        pers = self.rom.narc(PATH_PERSONAL)
+        buf = self.rom.buf
+        names = self.ability_names()
+        banned_norm = {_norm(b) for b in BANNED_ABILITY_NAMES}
+        banned = {i for i, n in enumerate(names) if _norm(n) in banned_norm}
+        keep = set()
+        for i in range(1, pers.count()):
+            s, _ = pers.abs_range(i)
+            if any(buf[s + o] in banned for o in OFF_ABILITIES if buf[s + o]):
+                keep.add(i)
+        return keep
+
     def randomize_abilities(self):
-        """Random ability in every slot that had one (empty slots stay empty)."""
+        """Random ability in every slot that had one (empty slots stay empty).
+        Pokemon whose signature ability is what makes them work keep theirs."""
         rng = self.rng("abilities")
         pers = self.rom.narc(PATH_PERSONAL)
         buf = self.rom.buf
         pool = self.ability_pool()
+        keep = self.signature_ability_entries()
+        self.summary["kept_abilities"] = sorted(keep)
         for i in range(1, pers.count()):
+            if i in keep:
+                continue
             s, _ = pers.abs_range(i)
             for o in OFF_ABILITIES:
                 if buf[s + o]:  # keep empty slots empty
@@ -576,6 +608,34 @@ class Randomizer:
                     mo = off + 8 + (2 if has_items else 0)
                     struct.pack_into("<4H", buf, mo, *self.moveset_at_level(sp, level))
                 off += entry
+
+    def remove_trade_evolutions(self):
+        """Trade -> level 37; trade holding an item -> level up holding that item
+        (day AND night); Karrablast/Shelmet-style trades -> level 37."""
+        evo = self.rom.narc(PATH_EVOS)
+        buf = self.rom.buf
+        changed = []
+        for sp in range(1, evo.count()):
+            s, e = evo.abs_range(sp)
+            n = (e - s) // 6
+            slots = [list(struct.unpack_from("<HHH", buf, s + k * 6)) for k in range(n)]
+            dirty = False
+            for k, (m, p, t) in enumerate(slots):
+                if m in (EVO_TRADE, EVO_TRADE_SPECIES):
+                    slots[k] = [EVO_LEVEL, TRADE_EVO_LEVEL, t]
+                    dirty = True
+                    changed.append((sp, t, f"Lv {TRADE_EVO_LEVEL}"))
+                elif m == EVO_TRADE_ITEM:
+                    slots[k] = [EVO_HOLD_ITEM_DAY, p, t]
+                    free = next((j for j, x in enumerate(slots) if x[0] == 0), None)
+                    if free is not None:
+                        slots[free] = [EVO_HOLD_ITEM_NIGHT, p, t]
+                    dirty = True
+                    changed.append((sp, t, f"level up holding item {p}"))
+            if dirty:
+                for k, x in enumerate(slots):
+                    struct.pack_into("<HHH", buf, s + k * 6, *x)
+        self.summary["trade_evos"] = changed
 
     # ---- grottos / statics / catch rate / trainer difficulty ----
     def randomize_grottos(self):
@@ -764,6 +824,7 @@ class Randomizer:
         steps = [
             (s.abilities, "Randomizing abilities", self.randomize_abilities),
             (bool(s.catch_min), "Raising catch rates", self.apply_catch_rate),
+            (s.trade_evos, "Removing trade evolutions", self.remove_trade_evolutions),
             (s.tm_compat, "Randomizing TM compatibility", self.randomize_tm_compat),
             (s.tm_moves, "Randomizing TM moves", self.randomize_tm_moves),
             (s.wild, "Randomizing wild encounters", self.randomize_wild),
@@ -796,6 +857,15 @@ class Randomizer:
             L.append("== Starters ==")
             for slot, sp in zip(STARTER_SLOTS, self.summary["starters"]):
                 L.append(f"  {slot}: {self.sname(sp)}")
+            L.append("")
+        if self.summary.get("trade_evos"):
+            items = self._find_bank(lambda n: len(n) > 600 and "Master Ball" in n and "Potion" in n)
+            L.append("== Trade evolutions (no trade needed) ==")
+            for sp, t, how in self.summary["trade_evos"]:
+                if how.startswith("level up holding item"):
+                    it = int(how.rsplit(" ", 1)[1])
+                    how = f"level up holding {items[it] if it < len(items) else it}"
+                L.append(f"  {self.sname(sp)} -> {self.sname(t)}: {how}")
             L.append("")
         if "statics" in self.summary:
             L.append("== Static encounters & gifts (original -> new) ==")
