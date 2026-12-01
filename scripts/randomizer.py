@@ -97,6 +97,8 @@ class Randomizer:
         self.log = []
         self._names = None
         self._valid = None
+        self._learn_cache = None
+        self._movesets_narc = None
 
     # ---- species name table / valid-species list ----
     def species_names(self):
@@ -157,6 +159,37 @@ class Randomizer:
         self.log.append(f"Abilities: {n-1} species, pool of {len(pool)} abilities, "
                          f"{changed} ability slots randomized.")
 
+    # ---- learnsets (read-only helper) ----
+    def _learnset(self, species):
+        """Parse a species' level-up learnset from PATH_MOVESETS into an ordered
+        list of (level, move). Gen5 format: 4-byte records {move u16, level u16},
+        terminated by move == 0xFFFF."""
+        if self._learn_cache is None:
+            self._learn_cache = {}
+            self._movesets_narc = self.rom.narc(PATH_MOVESETS)
+        if species in self._learn_cache:
+            return self._learn_cache[species]
+        pairs = []
+        if species < self._movesets_narc.count():
+            b = self._movesets_narc.read(species)
+            o = 0
+            while o + 4 <= len(b):
+                mv = struct.unpack_from("<H", b, o)[0]
+                lv = struct.unpack_from("<H", b, o + 2)[0]
+                if mv == 0xFFFF:
+                    break
+                pairs.append((lv, mv))
+                o += 4
+        self._learn_cache[species] = pairs
+        return pairs
+
+    def moveset_at_level(self, species, level):
+        """The 4 move slots a species would have at `level`: the last up to 4
+        level-up moves learned by that level, padded with 0 (no move)."""
+        learned = [mv for (lv, mv) in self._learnset(species) if lv <= level]
+        moves = learned[-4:]
+        return (moves + [0, 0, 0, 0])[:4]
+
     # ---- trainers ----
     def randomize_trainers(self):
         """Randomize every trainer Pokemon's species in place (offset +4 of each
@@ -167,18 +200,20 @@ class Randomizer:
         tpoke = self.rom.narc(PATH_TRPARTY)    # /a/0/9/2, variable
         buf = self.rom.buf
         pool = self.valid_species()
-        trainers = changed = 0
+        trainers = changed = movesets_set = 0
         for i in range(1, tdata.count()):
             td = tdata.read(i)
             if len(td) < 4:
                 continue
             flags = td[0]
             num = td[3]
-            entry = 8 + (2 if (flags & 0x02) else 0) + (8 if (flags & 0x01) else 0)
+            has_items = bool(flags & 0x02)
+            has_moves = bool(flags & 0x01)
+            entry = 8 + (2 if has_items else 0) + (8 if has_moves else 0)
             pbase, pend = tpoke.abs_range(i)
             off = pbase
             for _ in range(num):
-                if off + 8 > pend:
+                if off + entry > pend:
                     break  # safety: malformed/short entry
                 sp = self.rng.choice(pool)
                 buf[off + 4] = sp & 0xFF
@@ -186,10 +221,21 @@ class Randomizer:
                 buf[off + 6] = 0  # forme low
                 buf[off + 7] = 0  # forme high
                 changed += 1
+                # Scripted-move trainers keep 4 fixed moves; replace them with the
+                # NEW species' natural moveset at its level so it doesn't inherit
+                # the replaced mon's moves. (Non-scripted trainers auto-generate.)
+                if has_moves:
+                    level = struct.unpack_from("<H", buf, off + 2)[0]
+                    moves = self.moveset_at_level(sp, level)
+                    mo = off + 8 + (2 if has_items else 0)
+                    for s in range(4):
+                        struct.pack_into("<H", buf, mo + s * 2, moves[s])
+                    movesets_set += 1
                 off += entry
             trainers += 1
         self.log.append(f"Trainers: {trainers} trainers, {changed} team members "
-                        f"randomized from {len(pool)} species.")
+                        f"randomized from {len(pool)} species "
+                        f"({movesets_set} given natural movesets).")
 
     # ---- wild encounters ----
     def randomize_wild_encounters(self, stable_seasons=True):
