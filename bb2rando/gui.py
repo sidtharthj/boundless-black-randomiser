@@ -45,7 +45,7 @@ To check you all have the same game, compare the ROM fingerprint shown at the en
 
 OPTIONS = [
     ("wild", "Wild encounters", "random Pokemon on every route (levels kept)"),
-    ("starters", "Starters", "3 random starters (sprite + cry shown)"),
+    ("starters", "Starters", "3 random starters (real sprite shown)"),
     ("trainers", "Trainers", "random teams, using their own moves"),
     ("abilities", "Abilities", "every Pokemon gets random abilities"),
     ("tm_moves", "TM moves", "random move per TM (HMs unchanged)"),

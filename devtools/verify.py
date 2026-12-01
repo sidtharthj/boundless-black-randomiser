@@ -69,10 +69,8 @@ def main(base_p, out_p, code):
     expected_changed = {base.paths[p] for p in (PATH_PERSONAL, PATH_WILD, PATH_TRPARTY,
                                                 PATH_SCRIPTS, PATH_STARTER_GFX)}
     tbl, size = struct.unpack_from("<II", O, 0x50)
-    for i in range(size // 32):
-        e = struct.unpack_from("<8I", O, tbl + i * 32)
-        if e[0] == STARTER_CRY_OVERLAY:
-            expected_changed.add(e[6])
+    check(bytes(O[tbl:tbl + size]) == bytes(B[tbl:tbl + size]),
+          "overlay table untouched (starter-selection overlay 316 left vanilla)")
     unexpected = [fid for fid in range(len(base.fat))
                   if fid not in expected_changed and base.read_file(fid) != out.read_file(fid)]
     check(not unexpected, f"no unexpected files modified ({unexpected[:5]})")
@@ -166,14 +164,6 @@ def main(base_p, out_p, code):
             check(all(rb.species_class(a) == rb.species_class(b) for a, b in zip(orig, st)),
                   "power scaling: starters keep their class; BSTs " +
                   ", ".join(f"{rb.sname(a)} {rb.bst(a)} -> {ro.sname(b)} {rb.bst(b)}" for a, b in zip(orig, st)))
-        ov = out.overlay(STARTER_CRY_OVERLAY)
-        p = ov.find(STARTER_CRY_PREFIX) + len(STARTER_CRY_PREFIX)
-        check([struct.unpack_from("<H", ov, p + k * 2)[0] for k in range(3)] == st, "starter cries match")
-        for i in range(size // 32):
-            e = struct.unpack_from("<8I", O, tbl + i * 32)
-            if e[0] == STARTER_CRY_OVERLAY:
-                check(not (e[7] >> 24) & 1 and len(out.read_file(e[6])) == e[2],
-                      "cry overlay stored uncompressed at full RAM size")
         g = out.narc(PATH_STARTER_GFX)
         check(g.count() == base.narc(PATH_STARTER_GFX).count(), "starter graphics archive intact")
         check(all(g.read(k * 2)[:4] == b"RLCN" and len(g.read(12 + k)) == 4656 for k in range(3)),

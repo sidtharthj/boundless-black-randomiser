@@ -93,7 +93,7 @@ every season, so a route never changes under you mid-run.
 | Option | What it does |
 |---|---|
 | **Wild encounters** | Every grass / cave / doubles / shaking / surf / fishing table gets random Pokémon from all 1,025 real species. Levels and encounter rates stay the same. |
-| **Starters** | Three different random starters. By default they're unevolved Pokémon that can evolve, for a proper starter feel. Tick *"Starters can be ANY Pokémon"* for chaos. The pick screen shows the real sprite and plays the real cry. |
+| **Starters** | Three different random starters. By default they're unevolved Pokémon that can evolve, for a proper starter feel. Tick *"Starters can be ANY Pokémon"* for chaos. The pick screen shows the real sprite. |
 | **Trainers** | Every trainer, gym leader and rival Pokémon becomes random, at the same levels with the same held items. They use their new Pokémon's own level-up moves, not leftovers from the old one. |
 | **Abilities** | Every Pokémon gets random abilities (a Pokémon with one ability still has one). |
 | **TM moves** | Each of the 95 TMs teaches a random move (no duplicates, never Struggle or an HM move). The disc colour matches the new move's type. **HMs are never changed.** |
@@ -106,8 +106,9 @@ every season, so a route never changes under you mid-run.
 
 - **TM descriptions in the bag** still describe the original move. The TM's name and the move
   it actually teaches are correct.
-- **The starter pick screen's text** still says Snivy / Tepig / Oshawott, but the sprite and
-  cry are the real random starters. The spoiler log also says which ball is which:
+- **The starter pick screen's text and cries** are still Snivy / Tepig / Oshawott's, but the
+  sprite is the real random starter. (Changing the cries means editing the starter-selection
+  code, which black-screened the game in v1.1.0, so they're deliberately left alone.) The spoiler log also says which ball is which:
   left = Grass ball, middle = Fire ball, right = Water ball.
 - **Movesets come from the hack itself.** In Boundless Black 2, Gen 1–5 Pokémon use Gen-5-era
   learnsets and Gen 6–9 Pokémon use modern ones.
@@ -170,7 +171,7 @@ devtools/
 Boundless Black 2 keeps vanilla Black 2's file layout and data formats. It just has much
 bigger tables: 1,547 Pokémon data entries, 920 moves, 1,272 trainers and 219 wild areas.
 Most edits are therefore same-length byte swaps done in place. Anything that grows (the
-decompressed arm9 and overlay 316, or the rebuilt starter-graphics archive) goes into the
+decompressed arm9, or the rebuilt starter-graphics archive) goes into the
 ROM's free space, and the file table and header are re-pointed at it. The hack itself
 relocates its arm9 the same way.
 
@@ -181,7 +182,7 @@ relocates its arm9 the same way.
 | Learnsets / evolutions / move data | `a/0/1/8` / `a/0/1/9` / `a/0/2/1` |
 | Wild encounters (232-byte season blocks) | `a/1/2/7` |
 | Trainers / trainer teams | `a/0/9/1` / `a/0/9/2` |
-| Starters (script 854), starter cries (overlay 316), starter sprites | `a/0/5/6`, overlay 316, `a/2/0/2` |
+| Starters (script 854), starter sprites | `a/0/5/6`, `a/2/0/2` (overlay 316, which holds the cries, is left untouched) |
 | TM table + TM disc palettes | arm9 (BLZ-compressed in the original) |
 
 Species 650–709 are Pokéstar Studios props, Eggs and placeholders. They are excluded by name.

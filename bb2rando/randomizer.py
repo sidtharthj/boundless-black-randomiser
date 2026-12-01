@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields
 from . import gen5text, lz
 from .rom import Rom, RomError
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 GAMECODE = "IMWE"  # Boundless Black 2
 
 # ---------------- data locations (BW2 layout, verified on BB2 v1.0.8) --------
@@ -161,9 +161,10 @@ def new_seed() -> int:
 
 # ---------------- randomizer ----------------
 class Randomizer:
-    def __init__(self, rom: Rom, settings: Settings):
+    def __init__(self, rom: Rom, settings: Settings, starter_sprites=True):
         self.rom = rom
         self.s = settings
+        self.starter_sprites = starter_sprites  # dev switch for diagnostics
         self.summary = {}
         self._names = self._moves = self._valid = None
         self._learn = {}
@@ -453,19 +454,17 @@ class Randomizer:
         for sp, offs in zip(new, offsets):
             for o in offs:
                 struct.pack_into("<H", buf, o, sp)
-        # cries on the selection screen
-        ov = self.rom.overlay(STARTER_CRY_OVERLAY)
-        p = ov.find(STARTER_CRY_PREFIX)
-        if p >= 0:
-            for k, sp in enumerate(new):
-                struct.pack_into("<H", ov, p + len(STARTER_CRY_PREFIX) + k * 2, sp)
+        # NOTE: starter cries live in overlay 316 (the starter-selection code).
+        # Rewriting that overlay uncompressed black-screened the selection
+        # cutscene in v1.1.0, so the cries are deliberately left vanilla.
         # sprites on the selection screen
-        files = self.rom.narc(PATH_STARTER_GFX).files()
-        for k, sp in enumerate(new):
-            base = self._sprite_base(sp, pg)
-            files[k * 2] = pg.read(base + 18)
-            files[12 + k] = lz.lz_decompress(pg.read(base))
-        self.rom.write_narc(PATH_STARTER_GFX, files)
+        if self.starter_sprites:
+            files = self.rom.narc(PATH_STARTER_GFX).files()
+            for k, sp in enumerate(new):
+                base = self._sprite_base(sp, pg)
+                files[k * 2] = pg.read(base + 18)
+                files[12 + k] = lz.lz_decompress(pg.read(base))
+            self.rom.write_narc(PATH_STARTER_GFX, files)
         self.summary["starters"] = new
 
     def randomize_trainers(self):
