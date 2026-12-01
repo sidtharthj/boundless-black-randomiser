@@ -1,0 +1,40 @@
+# === ROMs, patches, saves (copyrighted and/or large — never commit) ===
+*.nds
+*.nds.bak
+*.ips
+*.ups
+*.bps
+*.xdelta
+*.sav
+*.dsv
+*.sav.*
+
+# === Generated output ROMs ===
+/out/
+
+# === Downloaded tools & emulators (not source) ===
+/tools/
+/melonDS-1.1-windows-x86_64/
+BB2 rom/
+/BB2 rom/
+
+# === Extracted ROM filesystems (derived from copyrighted ROMs) ===
+extract/
+**/extract/
+
+# === Python ===
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+
+# === Claude Code local settings ===
+.claude/settings.local.json
+
+# === OS cruft ===
+Thumbs.db
+desktop.ini
+.DS_Store
