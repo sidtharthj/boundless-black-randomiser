@@ -13,7 +13,11 @@ seeded with the PID) and its four 32-byte blocks are shuffled by the PID.
 import struct
 
 SIZE_STORED, SIZE_PARTY = 136, 220
-PARTITIONS = (0x00000, 0x26000)
+# Gen 5 keeps two copies of the general save block (main + backup). The gap
+# between them differs by cart/emulator and dump size (e.g. the backup sits at a
+# different offset in melonDS's 1 MB image than in a 512 KB dump), so copies are
+# located by their block checksums at load time rather than by a fixed offset.
+PART_ALIGN = 0x1000
 OFF_BOXES, OFF_BOX_NAMES, OFF_PARTY = 0x400, 0x4, 0x18E00
 OFF_TRAINER, OFF_POSITION, OFF_MISC = 0x19400, 0x19500, 0x21100
 BOX_COUNT, BOX_SLOTS = 24, 30
@@ -80,7 +84,11 @@ def decrypt_pokemon(raw):
     """Decrypt + unshuffle a 136/220-byte Pokemon. Returns (data, checksum_ok)."""
     pid, chk = struct.unpack_from("<I", raw, 0)[0], struct.unpack_from("<H", raw, 6)[0]
     body = _crypt(raw[8:SIZE_STORED], chk)
-    sv = (pid >> 13) & 31
+    # Gen 5 block-shuffle order: ((PID >> 13) & 31) has 32 possible values but
+    # only 24 orderings exist, so it must be taken mod 24. Without the %24, any
+    # Pokemon whose PID lands in 24..31 indexes past _BLOCK_POSITION and crashes
+    # (IndexError) -- that is ~1 in 4 of all Pokemon.
+    sv = ((pid >> 13) & 31) % 24
     blocks = [body[i * 32:(i + 1) * 32] for i in range(4)]
     body = b"".join(blocks[_BLOCK_POSITION[sv * 4 + i]] for i in range(4))
     extra = bytes(_crypt(raw[SIZE_STORED:], pid)) if len(raw) > SIZE_STORED else b""
@@ -173,7 +181,7 @@ def parse_save(data, growth_of=None):
     work out levels of boxed Pokemon from their EXP."""
     if len(data) not in VALID_SIZES:
         raise SaveError(f"Not a DS save file ({len(data)} bytes; expected 512 KB or 1 MB).")
-    cands = [b for b in PARTITIONS if b + 0x21200 <= len(data) and _plausible(data, b)]
+    cands = [b for b in range(0, len(data) - 0x21200 + 1, PART_ALIGN) if _plausible(data, b)]
     if not cands:
         raise SaveError("No valid save data found. Save in-game at least once, then upload the .sav.")
 

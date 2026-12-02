@@ -404,7 +404,12 @@ class Randomizer:
         names = self.ability_names()
         banned_norm = {_norm(b) for b in BANNED_ABILITY_NAMES}
         banned = {i for i, n in enumerate(names) if _norm(n) in banned_norm}
-        return sorted(pool - banned)
+        # Never hand out an ability with no name: on a ROM whose table has blank
+        # ("--") placeholder slots, assigning one shows an empty "--" ability in
+        # game. The supported v1.0.8 has none in the pool, so this is a no-op
+        # there and a safety net for any other build.
+        unnamed = {i for i in pool if i >= len(names) or names[i].strip() in ("", "-", "--")}
+        return sorted(pool - banned - unnamed)
 
     def form_owner(self):
         """Personal entry index of each alternate form -> its base species
