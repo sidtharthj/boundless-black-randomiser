@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields
 from . import gen5text, lz
 from .rom import Rom, RomError
 
-__version__ = "1.4.1"
+__version__ = "1.6.0"
 GAMECODE = "IMWE"  # Boundless Black 2
 
 # ---------------- data locations (BW2 layout, verified on BB2 v1.0.8) --------
