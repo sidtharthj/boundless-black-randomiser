@@ -16,6 +16,7 @@ from bb2rando.rom import Rom, crc16                         # noqa: E402
 from bb2rando.randomizer import (                            # noqa: E402
     Randomizer, Settings, PATH_PERSONAL, PATH_WILD, PATH_TRAINERS, PATH_TRPARTY,
     PATH_SCRIPTS, PATH_STARTER_GFX, PATH_MOVEDATA, OFF_ABILITIES, OFF_TM_COMPAT,
+    OFF_ABILITY_HI, OFF_ABILITY_MARK, get_abilities,
     TM_COUNT, WILD_SEASON_LEN, WILD_SLOT_AMOUNTS, STARTER_CRY_OVERLAY,
     STARTER_CRY_PREFIX, TM_ITEM_IDS, HM_ITEM_IDS, ITEM_PAL_PREFIX, GAMECODE,
     POWER_TOLERANCE, CLASS_NAMES, PATH_GROTTOS, PATH_TRADES, CATCH_MINIMUMS,
@@ -85,27 +86,33 @@ def main(base_p, out_p, code):
         names = rb.ability_names()
         check(not any(names[x].strip() in ("Wonder Guard", "Power of Alchemy", "Multitype", "Zen Mode")
                       for x in pool), "banned/unimplemented abilities excluded from the pool")
-        bad_other = bad_abil = bad_tm = bad_catch = bad_keep = 0
+        bad_other = bad_abil = bad_tm = bad_catch = bad_keep = unnamed = wide = 0
         tm_mask = (1 << TM_COUNT) - 1
         cmin = CATCH_MINIMUMS[s.catch_min]
         keep = rb.signature_ability_entries()
+        ability_bytes = list(OFF_ABILITIES) + list(OFF_ABILITY_HI) + [OFF_ABILITY_MARK + k for k in range(3)]
         for i in range(1, pb.count()):
             sb, eb = pb.abs_range(i)
             so, eo = po.abs_range(i)
             a, b = bytearray(B[sb:eb]), bytearray(O[so:eo])
+            # abilities exactly as the game reads them (16-bit, hack's B2 marker)
+            ga, gb = get_abilities(a, 0), get_abilities(b, 0)
+            for v in gb:
+                if v and (v >= len(names) or names[v].strip() in ("", "-", "--")):
+                    unnamed += 1   # would show "--" or blank in game
+                wide += v > 0xFF
             if s.abilities and i in keep:
-                if any(a[o] != b[o] for o in OFF_ABILITIES):
+                if ga != gb:
                     bad_keep += 1
-                for o in OFF_ABILITIES:
-                    a[o] = b[o] = 0
             elif s.abilities:
-                for o in OFF_ABILITIES:
-                    filled_slot2 = (o == OFF_ABILITIES[1] and a[o] == 0 and b[o] == b[OFF_ABILITIES[0]] != 0)
-                    if ((a[o] == 0) != (b[o] == 0) and not filled_slot2) or (b[o] and b[o] not in pool):
+                for k in range(3):
+                    filled_slot2 = (k == 1 and ga[k] == 0 and gb[k] == gb[0] != 0)
+                    if ((ga[k] == 0) != (gb[k] == 0) and not filled_slot2) or (gb[k] and gb[k] not in pool):
                         bad_abil += 1
-                if a[OFF_ABILITIES[0]] and not b[OFF_ABILITIES[1]]:
+                if ga[0] and not gb[1]:
                     bad_abil += 1  # slot 2 must never be left blank
-                for o in OFF_ABILITIES:
+            if s.abilities:
+                for o in ability_bytes:   # ability bytes are checked above, not as "other"
                     a[o] = b[o] = 0
             if s.tm_compat:
                 ta = int.from_bytes(a[OFF_TM_COMPAT:OFF_TM_COMPAT + 13], "little")
@@ -121,6 +128,8 @@ def main(base_p, out_p, code):
                 bad_other += 1
         if s.abilities:
             check(bad_abil == 0, f"abilities valid, empty slots kept ({bad_abil} bad)")
+            check(unnamed == 0, f"every ability the game will show has a name, i.e. no '--' ({unnamed} unnamed)")
+            check(wide > 0, f"16-bit (Gen 8-9) abilities are handed out ({wide} slots)")
             owner = rb.form_owner()
             kept_names = sorted({rb.sname(i if i < len(rb.species_names()) else owner.get(i, i)) for i in keep})
             check(bad_keep == 0 and len(keep) > 5,

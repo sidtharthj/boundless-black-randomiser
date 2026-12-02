@@ -114,6 +114,16 @@ def read_string(b):
     return "".join(out)
 
 
+def ability_of(d):
+    """A Pokemon's ability as Boundless Black 2 reads it: 16-bit, low byte at
+    0x15 plus a high byte at 0x43 when the hack's "B2A\\x01" marker sits at
+    0x44-0x47 (the hack's own GetBoxMonData hook does exactly this)."""
+    ab = d[0x15]
+    if d[0x44:0x48] == b"B2A\x01":
+        ab |= d[0x43] << 8
+    return ab
+
+
 def parse_pokemon(raw, growth_of=None):
     """Returns a dict, or None for an empty/invalid slot."""
     if not any(raw[:8]):
@@ -131,7 +141,7 @@ def parse_pokemon(raw, growth_of=None):
         "nickname": read_string(d[0x48:0x48 + 22]),
         "held_item": struct.unpack_from("<H", d, 0x0A)[0],
         "tid": struct.unpack_from("<H", d, 0x0C)[0],
-        "ability": d[0x15],
+        "ability": ability_of(d),
         "exp": exp,
         "is_egg": bool((iv32 >> 30) & 1),
         "egg_location": struct.unpack_from("<H", d, 0x7E)[0],

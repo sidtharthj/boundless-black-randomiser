@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields
 from . import gen5text, lz
 from .rom import Rom, RomError
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 GAMECODE = "IMWE"  # Boundless Black 2
 
 # ---------------- data locations (BW2 layout, verified on BB2 v1.0.8) --------
@@ -52,7 +52,16 @@ TRAINER_LEVEL_LABELS = ["Normal", "+10%", "+20%", "+30%", "+50%"]
 FORCE_EVOLVE_LEVELS = [0, 30, 35, 40, 45, 50]
 FORCE_EVOLVE_LABELS = ["Off", "Lv 30+", "Lv 35+", "Lv 40+", "Lv 45+", "Lv 50+"]
 
-OFF_ABILITIES = (0x18, 0x19, 0x1A)   # personal: ability 1, ability 2, hidden
+OFF_ABILITIES = (0x18, 0x19, 0x1A)   # personal: ability 1, ability 2, hidden (low byte)
+# Boundless Black 2 has 400+ abilities, so they're 16-bit. The hack's own code
+# (an ITCM hook on the personal-data getter, 0x01FFA36C) reads each ability as
+# the low byte above plus a high byte from the unused tail of the TM/HM field,
+# but only when the entry carries its "B2\x01" marker. Writing just the low byte
+# keeps a stale high byte: Iron Treads' Quark Drive (282 = 0x11A) became
+# 138 + 256 = 394, an unnamed ability that shows as "--" in game.
+OFF_ABILITY_HI = (0x35, 0x36, 0x37)
+OFF_ABILITY_MARK = 0x39
+ABILITY_MARK = b"B2\x01"
 OFF_TM_COMPAT = 0x28                 # personal: 13-byte TM/HM bitfield
 TM_COUNT, HM_COUNT, TM_BLOCK1 = 95, 6, 92
 TM_TABLE_PREFIX = bytes.fromhex("87038803")
@@ -135,6 +144,28 @@ def _norm(s):
     return "".join(c for c in s.lower() if c.isalnum())
 
 
+def get_abilities(buf, s):
+    """The 3 abilities of the personal entry at buf[s], as the game reads them."""
+    marked = bytes(buf[s + OFF_ABILITY_MARK:s + OFF_ABILITY_MARK + 3]) == ABILITY_MARK
+    return [buf[s + lo] | (buf[s + hi] << 8 if marked else 0)
+            for lo, hi in zip(OFF_ABILITIES, OFF_ABILITY_HI)]
+
+
+def set_abilities(buf, s, vals):
+    """Write 3 abilities (0-65535) in the hack's format, adding its marker when a
+    value needs a high byte. The marker bytes and high bytes are otherwise-unused
+    bits of the type-tutor and TM/HM fields."""
+    mark = slice(s + OFF_ABILITY_MARK, s + OFF_ABILITY_MARK + 3)
+    marked = bytes(buf[mark]) == ABILITY_MARK
+    if not marked and any(v > 0xFF for v in vals):
+        buf[mark] = ABILITY_MARK
+        marked = True
+    for lo, hi, v in zip(OFF_ABILITIES, OFF_ABILITY_HI, vals):
+        buf[s + lo] = v & 0xFF
+        if marked:
+            buf[s + hi] = v >> 8
+
+
 def _is_subsequence(short, long):
     it = iter(long)
     return all(c in it for c in short)
@@ -182,9 +213,9 @@ class Settings:
 
     def to_code(self, rom_crc=None) -> str:
         # The prefix is bumped whenever the code format or output changes
-        # (BB2R6 = v1.4.1). Older app versions reject it instead of silently
-        # building a different game.
-        code = f"BB2R6-{self.seed}-{self.flags():02X}"
+        # (BB2R7 = v1.7.0, 16-bit abilities). Older app versions reject it
+        # instead of silently building a different game.
+        code = f"BB2R7-{self.seed}-{self.flags():02X}"
         if rom_crc is not None:
             code += f"-{rom_crc:08X}"
         return code
@@ -193,7 +224,7 @@ class Settings:
     def from_code(cls, code: str):
         """Parse a share code (BB2R1/R2 from older versions are read with today's
         fixes applied). Returns (Settings, rom_crc_or_None)."""
-        m = re.fullmatch(r"\s*BB2R([1-6])-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
+        m = re.fullmatch(r"\s*BB2R([1-7])-(\d+)-([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]{8}))?\s*", code)
         if not m:
             raise ValueError("That doesn't look like a BB2 randomizer share code.")
         s = cls(seed=int(m.group(2)))
@@ -400,7 +431,7 @@ class Randomizer:
         pool = set()
         for sp in self.valid_species():
             s, _ = pers.abs_range(sp)
-            pool.update(buf[s + o] for o in OFF_ABILITIES if buf[s + o])
+            pool.update(a for a in get_abilities(buf, s) if a)
         names = self.ability_names()
         banned_norm = {_norm(b) for b in BANNED_ABILITY_NAMES}
         banned = {i for i, n in enumerate(names) if _norm(n) in banned_norm}
@@ -443,7 +474,7 @@ class Randomizer:
             if base is None or _norm(self.sname(base)) not in keep_norm:
                 continue
             s, _ = pers.abs_range(i)
-            if any(buf[s + o] in banned for o in OFF_ABILITIES if buf[s + o]):
+            if any(a in banned for a in get_abilities(buf, s) if a):
                 keep.add(i)
         return keep
 
@@ -454,21 +485,26 @@ class Randomizer:
         pers = self.rom.narc(PATH_PERSONAL)
         buf = self.rom.buf
         pool = self.ability_pool()
+        pool_8bit = [a for a in pool if a <= 0xFF]
         keep = self.signature_ability_entries()
         self.summary["kept_abilities"] = sorted(keep)
         for i in range(1, pers.count()):
             if i in keep:
                 continue
             s, _ = pers.abs_range(i)
-            for o in OFF_ABILITIES:
-                if buf[s + o]:  # keep empty slots empty
-                    buf[s + o] = rng.choice(pool)
+            # A 16-bit ability needs the marker; only add one where those bytes are
+            # genuinely unused (all zero), so no real data is ever overwritten.
+            spare = list(OFF_ABILITY_HI) + [OFF_ABILITY_MARK + k for k in range(3)]
+            can_mark = (bytes(buf[s + OFF_ABILITY_MARK:s + OFF_ABILITY_MARK + 3]) == ABILITY_MARK
+                        or not any(buf[s + o] for o in spare))
+            choices = pool if can_mark else pool_8bit
+            new = [rng.choice(choices) if a else 0 for a in get_abilities(buf, s)]  # empty stays empty
             # An empty 2nd slot means "same as slot 1". Fill it explicitly, the
             # way the hack does for its newer Pokemon, so no Pokemon can ever end
             # up with a blank ability.
-            a1, a2 = OFF_ABILITIES[0], OFF_ABILITIES[1]
-            if buf[s + a1] and not buf[s + a2]:
-                buf[s + a2] = buf[s + a1]
+            if new[0] and not new[1]:
+                new[1] = new[0]
+            set_abilities(buf, s, new)
 
     def randomize_tm_compat(self):
         """Shuffle which TMs each Pokemon can learn, keeping how many it learns.
