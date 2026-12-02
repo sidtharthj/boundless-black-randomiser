@@ -22,10 +22,11 @@ html { background: var(--bg); }
 html, body { margin: 0; color: var(--text);
   font: 14px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased; }
-/* faint BOUNDLESS BLACK 2 title watermark, fixed behind the whole page */
+/* Boundless Black 2 boot logo, fixed behind the whole page; the translucent
+   panels let it bleed through. */
 body { min-height: 100vh;
-  background: url("/static/logo-watermark.png") no-repeat fixed;
-  background-position: center 76px; background-size: min(880px, 84%); }
+  background: url("/static/boot-logo.png") no-repeat fixed;
+  background-position: center 54px; background-size: min(1120px, 94%); }
 button, input { font: inherit; color: inherit; }
 h1, h2 { margin: 0; font-weight: 600; }
 h1 { font-size: 17px; letter-spacing: .2px; }
@@ -54,14 +55,14 @@ h2 { font-size: 14px; }
 .btn.small { padding: 3px 9px; font-size: 12.5px; border-radius: 6px; }
 
 main { padding: 18px 20px 44px; max-width: 1400px; margin: 0 auto; display: grid; gap: 18px; }
-.panel { background: rgba(16,16,21,.82); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+.panel { background: rgba(16,16,21,.80); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
 .pmeta { color: var(--muted); font-size: 12.5px; }
 .empty-note { color: var(--muted); font-size: 13px; padding: 6px 0; }
 
 /* player cards */
 .players { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
-.pcard { background: rgba(16,16,21,.82); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px;
+.pcard { background: rgba(16,16,21,.80); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px;
   display: flex; flex-direction: column; gap: 12px; }
 .pcard-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .pname { font-size: 15px; font-weight: 600; }

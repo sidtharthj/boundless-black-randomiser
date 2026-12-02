@@ -246,8 +246,10 @@ class App:
         c.config(width=total_w, height=total_h)
         base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
         try:  # drawn first, so the panels sit on top of it
-            self._wm = tk.PhotoImage(file=os.path.join(base, "assets", "logo-watermark.png"))
-            c.create_image(total_w // 2, int(total_h * 0.52), image=self._wm)
+            img = tk.PhotoImage(file=os.path.join(base, "assets", "boot-logo.png"))
+            z = max(1, round(total_w / img.width()))
+            self._wm = img.zoom(z) if z > 1 else img
+            c.create_image(total_w // 2, total_h // 2, image=self._wm)
         except Exception:
             pass
         c.create_window(m, m, anchor="nw", window=f1, width=cw)
