@@ -228,12 +228,14 @@ class App:
         self.status.grid(row=4, column=0, sticky="w", padx=10)
 
         self.update_code()
-        self._compose_bg(f1, f2, right)
+        self._compose_bg(f1, f2, right, [f1, f2, fd, f3, f4])
         root.after(100, self.poll)
 
-    def _compose_bg(self, f1, f2, right):
-        """Place the panels on the background canvas and draw the faint
-        'BOUNDLESS BLACK 2' title watermark behind them."""
+    def _compose_bg(self, f1, f2, right, labelframes):
+        """Lay the panels on the background canvas, then show the boot logo
+        behind everything: bright in the gaps, dimmed to ~20% inside each box so
+        it reads like a translucent panel (the desktop take on the web tracker's
+        see-through boxes)."""
         c = self.bg
         self.root.update_idletasks()
         w1, h1 = f1.winfo_reqwidth(), f1.winfo_reqheight()
@@ -244,17 +246,46 @@ class App:
         y2 = m + h1 + g
         total_w, total_h = cw + 2 * m, y2 + max(h2, hr) + m
         c.config(width=total_w, height=total_h)
-        base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-        try:  # drawn first, so the panels sit on top of it
-            img = tk.PhotoImage(file=os.path.join(base, "assets", "boot-logo.png"))
-            z = max(1, round(total_w / img.width()))
-            self._wm = img.zoom(z) if z > 1 else img
-            c.create_image(total_w // 2, total_h // 2, image=self._wm)
-        except Exception:
-            pass
         c.create_window(m, m, anchor="nw", window=f1, width=cw)
         c.create_window(m, y2, anchor="nw", window=f2)
         c.create_window(m + w2 + g, y2, anchor="nw", window=right)
+        self._paint_logo(c, total_w, total_h, labelframes, right)
+
+    def _paint_logo(self, c, total_w, total_h, labelframes, right):
+        base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+        try:
+            bright = tk.PhotoImage(file=os.path.join(base, "assets", "boot-logo.png"))
+            dim = tk.PhotoImage(file=os.path.join(base, "assets", "boot-logo-dim.png"))
+        except Exception:
+            return
+        z = max(1, round(total_w / bright.width()))
+        if z > 1:
+            bright, dim = bright.zoom(z), dim.zoom(z)
+        iw, ih = bright.width(), bright.height()
+        ox, oy = (total_w - iw) // 2, (total_h - ih) // 2
+        self._imgs = [bright, dim]            # keep references alive
+        c.create_image(ox, oy, anchor="nw", image=bright)   # bright logo fills the gaps
+        self.root.update_idletasks()
+        cx, cy = c.winfo_rootx(), c.winfo_rooty()
+        self._bglabels = []
+        # a box's interior gets the dimmed logo, aligned to where it sits on screen
+        for box in labelframes + [right]:
+            inset_top = 19 if box in labelframes else 3   # clear the LabelFrame title
+            bx, by = box.winfo_rootx() - cx, box.winfo_rooty() - cy
+            pw, ph = box.winfo_width() - 6, box.winfo_height() - inset_top - 3
+            if pw <= 0 or ph <= 0:
+                continue
+            crop = tk.PhotoImage(width=pw, height=ph)
+            sx, sy = (bx + 3) - ox, (by + inset_top) - oy
+            fx1, fy1, fx2, fy2 = max(0, sx), max(0, sy), min(iw, sx + pw), min(ih, sy + ph)
+            if fx2 > fx1 and fy2 > fy1:
+                crop.tk.call(str(crop), "copy", str(dim), "-from", fx1, fy1, fx2, fy2,
+                             "-to", fx1 - sx, fy1 - sy)
+            lbl = tk.Label(box, image=crop, bd=0, bg=BG)
+            lbl.place(x=3, y=inset_top, width=pw, height=ph)
+            lbl.lower()
+            self._imgs.append(crop)
+            self._bglabels.append(lbl)
 
     # ---- helpers ----
     def settings(self):
