@@ -58,6 +58,63 @@ OPTIONS = [
 ]
 
 
+# ---- minimalist Black 2 theme: gold on near-black (matches the tracker) -------
+BG, FIELD, TROUGH = "#0f0f13", "#17171d", "#121216"
+TEXT, MUTED, FAINT = "#ececf0", "#8b8b98", "#55556a"
+ACCENT, LINE = "#36abf0", "#262630"
+GOOD, BAD = "#5cbe80", "#df5a5a"
+
+
+def _dark_titlebar(root):
+    """Dark window chrome on Windows 10/11 (no-op elsewhere)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        root.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        val = ctypes.c_int(1)
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE: 20, or 19 on older builds
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
+    except Exception:
+        pass
+
+
+def apply_theme(root):
+    root.configure(bg=BG)
+    _dark_titlebar(root)
+    st = ttk.Style(root)
+    try:
+        st.theme_use("clam")  # the one built-in theme that takes full colour control
+    except tk.TclError:
+        return
+    st.configure(".", background=BG, foreground=TEXT, fieldbackground=FIELD, bordercolor=LINE,
+                 lightcolor=LINE, darkcolor=LINE, troughcolor=TROUGH, insertcolor=TEXT,
+                 focuscolor=ACCENT, font=("Segoe UI", 10))
+    st.configure("TFrame", background=BG)
+    st.configure("TLabel", background=BG, foreground=TEXT)
+    st.configure("TLabelframe", background=BG, bordercolor=LINE, relief="solid", borderwidth=1)
+    st.configure("TLabelframe.Label", background=BG, foreground=ACCENT, font=("Segoe UI", 10, "bold"))
+    for w in ("TCheckbutton", "TRadiobutton"):
+        st.configure(w, background=BG, foreground=TEXT, focuscolor=BG)
+        st.map(w, background=[("active", BG)], foreground=[("disabled", FAINT)])
+    st.configure("TButton", background=FIELD, foreground=TEXT, bordercolor=LINE,
+                 relief="solid", borderwidth=1, padding=(11, 5))
+    st.map("TButton", background=[("active", "#1f1f27"), ("pressed", "#1f1f27"), ("disabled", "#141418")],
+           bordercolor=[("active", ACCENT), ("focus", ACCENT)], foreground=[("disabled", FAINT)])
+    st.configure("TEntry", fieldbackground=FIELD, foreground=TEXT, bordercolor=LINE, padding=4)
+    st.map("TEntry", bordercolor=[("focus", ACCENT)])
+    st.configure("TCombobox", fieldbackground=FIELD, background=FIELD, foreground=TEXT,
+                 bordercolor=LINE, arrowcolor=ACCENT, padding=3)
+    st.map("TCombobox", fieldbackground=[("readonly", FIELD)], foreground=[("readonly", TEXT)],
+           bordercolor=[("focus", ACCENT)], arrowcolor=[("active", ACCENT)])
+    st.configure("TProgressbar", background=ACCENT, troughcolor=TROUGH, bordercolor=LINE)
+    root.option_add("*TCombobox*Listbox.background", FIELD)
+    root.option_add("*TCombobox*Listbox.foreground", TEXT)
+    root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+    root.option_add("*TCombobox*Listbox.selectForeground", "#06121c")
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -68,32 +125,30 @@ class App:
         self.busy = False
 
         pad = {"padx": 10, "pady": 4}
-        main = ttk.Frame(root, padding=12)
-        main.grid(sticky="nsew")
+        # content sits on a background canvas that carries a faint title watermark
+        self.bg = tk.Canvas(root, bg=BG, highlightthickness=0, bd=0)
+        self.bg.pack(fill="both", expand=True)
 
         # 1. ROM
-        f1 = ttk.LabelFrame(main, text="1. Your Boundless Black 2 ROM", padding=8)
-        f1.grid(row=0, column=0, columnspan=2, sticky="ew", **pad)
+        f1 = ttk.LabelFrame(self.bg, text="1. Your Boundless Black 2 ROM", padding=8)
         self.in_var = tk.StringVar()
         ttk.Entry(f1, textvariable=self.in_var, width=52).grid(row=0, column=0)
         ttk.Button(f1, text="Browse...", command=self.pick_input).grid(row=0, column=1, padx=(6, 0))
         self.rom_status = ttk.Label(f1, text="Choose your patched Boundless Black 2 .nds file.",
-                                    foreground="#555")
+                                    foreground=MUTED)
         self.rom_status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         # 2. Options
-        f2 = ttk.LabelFrame(main, text="2. What to randomize", padding=8)
-        f2.grid(row=1, column=0, sticky="nsew", **pad)
+        f2 = ttk.LabelFrame(self.bg, text="2. What to randomize", padding=8)
         # right-hand column: difficulty, seed/share code, output, go
-        right = ttk.Frame(main)
-        right.grid(row=1, column=1, sticky="nsew")
+        right = ttk.Frame(self.bg)
         self.opt = {}
         for i, (key, label, tip) in enumerate(OPTIONS):
             v = tk.BooleanVar(value=True)
             self.opt[key] = v
             ttk.Checkbutton(f2, text=label, variable=v, command=self.update_code).grid(
                 row=i, column=0, sticky="w")
-            ttk.Label(f2, text=tip, foreground="#666").grid(row=i, column=1, sticky="w", padx=(8, 0))
+            ttk.Label(f2, text=tip, foreground=MUTED).grid(row=i, column=1, sticky="w", padx=(8, 0))
         self.any_starters = tk.BooleanVar(value=False)
         ttk.Checkbutton(f2, text="Starters can be ANY Pokemon (default: unevolved ones that evolve)",
                         variable=self.any_starters, command=self.update_code).grid(
@@ -115,7 +170,7 @@ class App:
                             command=self.update_code).grid(row=0, column=c + 1, padx=(8, 0))
         ttk.Label(f2, text="Wild, trainer and starter Pokemon become ones with a similar base stat total.\n"
                            "Legendaries only become Legendaries, Mythicals only Mythicals.",
-                  foreground="#666").grid(row=len(OPTIONS) + 3, column=0, columnspan=2, sticky="w")
+                  foreground=MUTED).grid(row=len(OPTIONS) + 3, column=0, columnspan=2, sticky="w")
 
         # Difficulty
         fd = ttk.LabelFrame(right, text="Difficulty", padding=8)
@@ -148,7 +203,7 @@ class App:
         ttk.Button(f3, text="Copy", command=self.copy_code).grid(row=1, column=3, padx=(6, 0), pady=(6, 0))
         ttk.Button(f3, text="Use pasted code", command=self.apply_code).grid(row=1, column=4, padx=(6, 0), pady=(6, 0))
         ttk.Label(f3, text="Same share code + same base ROM = identical game for everyone.",
-                  foreground="#666").grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+                  foreground=MUTED).grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
         ttk.Button(f3, text="What does this mean?", command=self.explain).grid(
             row=2, column=3, columnspan=2, sticky="e", pady=(4, 0))
 
@@ -169,11 +224,35 @@ class App:
         self.go.grid(row=0, column=0, sticky="w")
         self.bar = ttk.Progressbar(bottom, mode="determinate", length=320, value=0)
         self.bar.grid(row=0, column=1, padx=10)
-        self.status = ttk.Label(right, text="Ready.", foreground="#333")
+        self.status = ttk.Label(right, text="Ready.", foreground=MUTED)
         self.status.grid(row=4, column=0, sticky="w", padx=10)
 
         self.update_code()
+        self._compose_bg(f1, f2, right)
         root.after(100, self.poll)
+
+    def _compose_bg(self, f1, f2, right):
+        """Place the panels on the background canvas and draw the faint
+        'BOUNDLESS BLACK 2' title watermark behind them."""
+        c = self.bg
+        self.root.update_idletasks()
+        w1, h1 = f1.winfo_reqwidth(), f1.winfo_reqheight()
+        w2, h2 = f2.winfo_reqwidth(), f2.winfo_reqheight()
+        wr, hr = right.winfo_reqwidth(), right.winfo_reqheight()
+        m = g = 14
+        cw = max(w1, w2 + g + wr)
+        y2 = m + h1 + g
+        total_w, total_h = cw + 2 * m, y2 + max(h2, hr) + m
+        c.config(width=total_w, height=total_h)
+        base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+        try:  # drawn first, so the panels sit on top of it
+            self._wm = tk.PhotoImage(file=os.path.join(base, "assets", "logo-watermark.png"))
+            c.create_image(total_w // 2, int(total_h * 0.52), image=self._wm)
+        except Exception:
+            pass
+        c.create_window(m, m, anchor="nw", window=f1, width=cw)
+        c.create_window(m, y2, anchor="nw", window=f2)
+        c.create_window(m + w2 + g, y2, anchor="nw", window=right)
 
     # ---- helpers ----
     def settings(self):
@@ -234,7 +313,7 @@ class App:
         root, _ = os.path.splitext(p)
         if not self.out_var.get():
             self.out_var.set(root + " (randomized).nds")
-        self.rom_status.config(text="Checking ROM...", foreground="#555")
+        self.rom_status.config(text="Checking ROM...", foreground=MUTED)
         threading.Thread(target=self._check_rom, args=(p,), daemon=True).start()
 
     def _check_rom(self, p):
@@ -298,15 +377,15 @@ class App:
                     if code == GAMECODE:
                         self.rom_crc = crc
                         self.rom_status.config(text=f"OK - Boundless Black 2 detected (fingerprint {crc:08X})",
-                                               foreground="#1a7f37")
+                                               foreground=GOOD)
                     else:
                         self.rom_crc = None
                         self.rom_status.config(text=f"Not Boundless Black 2 (game code {code!r}). "
                                                     "Patch your Black 2 ROM with the hack first.",
-                                               foreground="#b42318")
+                                               foreground=BAD)
                     self.update_code()
                 elif kind == "romerr":
-                    self.rom_status.config(text=f"Can't read file: {msg[1]}", foreground="#b42318")
+                    self.rom_status.config(text=f"Can't read file: {msg[1]}", foreground=BAD)
                 elif kind in ("done", "error"):
                     self.busy = False
                     self.go.state(["!disabled"])
@@ -344,10 +423,7 @@ def main():
         except Exception:
             pass
     root = tk.Tk()
-    try:
-        ttk.Style().theme_use("vista")
-    except tk.TclError:
-        pass
+    apply_theme(root)
     # app icon (bundled into the exe; from the repo's assets/ when run from source)
     base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     try:
